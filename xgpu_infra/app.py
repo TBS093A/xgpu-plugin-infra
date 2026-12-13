@@ -8,7 +8,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from xgpu_infra import __version__
@@ -27,8 +29,7 @@ from xgpu_infra.delegation import (
 )
 from xgpu_infra.domain import ManagementMode
 from xgpu_infra.ports import (
-    CoreInventoryPort,
-    FakeCoreInventoryAdapter,
+    CoreUnavailable,
     HttpCoreInventoryAdapter,
     InventoryStore,
     SqliteInventoryStore,
@@ -52,10 +53,14 @@ def build_default_service() -> InfraInventoryService:
     db_path = os.getenv("XGPU_INFRA_DB", ":memory:")
     core_url = os.getenv("XGPU_CORE_URL")
     core_token = os.getenv("XGPU_CORE_TOKEN", "")
-    store: InventoryStore = SqliteInventoryStore(db_path)
-    core: CoreInventoryPort = (
-        HttpCoreInventoryAdapter(core_url, core_token) if core_url else FakeCoreInventoryAdapter()
-    )
+    store: InventoryStore
+    if dsn := os.getenv("XGPU_INFRA_DSN"):
+        from xgpu_infra.postgres import PostgresInventoryStore
+
+        store = PostgresInventoryStore(dsn)
+    else:
+        store = SqliteInventoryStore(db_path)
+    core = HttpCoreInventoryAdapter(core_url or "", core_token)
     return InfraInventoryService(store=store, core=core)
 
 
@@ -86,28 +91,59 @@ def create_app(
     }
     app.state.infra_service = svc
 
+    @app.exception_handler(CoreUnavailable)
+    @app.exception_handler(httpx.HTTPError)
+    def sync_error(request, exc):
+        detail = "Core inventory sync unavailable"
+        if isinstance(exc, httpx.HTTPStatusError):
+            detail = f"Core rejected host import (HTTP {exc.response.status_code})"
+        return JSONResponse(status_code=502, content={"detail": detail})
+
+    def _import_host(data: dict[str, Any], pid: int | None):
+        try:
+            return svc.import_host(
+                external_uid=str(data["external_uid"]).strip(),
+                name=str(data["name"]).strip(),
+                site=str(data["site"]).strip(),
+                owner_project_id=pid,
+                pool_id=data.get("pool_id"),
+                management_mode=ManagementMode(str(data.get("management_mode", "observe-only"))),
+                online=bool(data.get("online", False)),
+                address=data.get("address"),
+                gpu=data.get("gpu"),
+                cpu=data.get("cpu"),
+                ram=str(data.get("ram", "0")),
+                labels=data.get("labels"),
+            )
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     def _enforce_delegation(
         authorization: str | None,
         *,
         required_scopes: tuple[str, ...],
         project_id: int | None = None,
-    ) -> None:
+    ) -> int | None:
         secret = resolve_delegation_secret(delegation_secret)
         if secret is None:
             if is_delegation_secret_required():
                 raise HTTPException(status_code=503, detail="Delegation secret is required in production")
-            return
+            return project_id
         token = extract_bearer_token(authorization)
         if not token:
             raise HTTPException(status_code=401, detail="Missing Bearer delegation token")
         try:
-            verify_delegation_token(
+            claims = verify_delegation_token(
                 token,
                 secret=secret,
                 expected_audience=manifest_doc["id"],
                 expected_project_id=project_id,
                 required_scopes=required_scopes,
             )
+            writers = os.getenv("XGPU_INFRA_WRITERS", "").split()
+            if writers and set(required_scopes) - {"infra:read"} and claims.actor_id not in writers:
+                raise HTTPException(status_code=403, detail="Infra operator required")
+            return claims.project_id
         except DelegationAuthError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -127,10 +163,27 @@ def create_app(
         op = body.operation_name
         inp = body.input or {}
         pid = int(inp["project_id"]) if inp.get("project_id") is not None else None
-        _enforce_delegation(authorization, required_scopes=op_scopes.get(op, ()), project_id=pid)
+        pid = _enforce_delegation(authorization, required_scopes=op_scopes.get(op, ()), project_id=pid)
         try:
+            if op == "infra.list_sites":
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": {"items": svc.list_sites(pid)}}
+
+            if op == "infra.register_site":
+                if pid is not None:
+                    raise HTTPException(status_code=403, detail="Sites are global")
+                name = str(inp["name"]).strip()
+                if not 1 <= len(name) <= 128:
+                    raise ValueError("Site name must contain 1 to 128 characters")
+                site = svc.register_site(
+                    name,
+                    location=inp.get("location") or "local-lab",
+                    region=inp.get("region") or "local",
+                    description=inp.get("description") or "",
+                )
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": {"site": site.to_dict()}}
+
             if op == "infra.list_machines":
-                items = svc.list_machines(site=inp.get("site"), project_id=inp.get("project_id"))
+                items = svc.list_machines(site=inp.get("site"), project_id=pid)
                 return {
                     "status": "SUCCEEDED",
                     "progress": 1.0,
@@ -144,21 +197,7 @@ def create_app(
                 }
 
             if op == "infra.import_host":
-                mode = ManagementMode(str(inp.get("management_mode", "observe-only")))
-                machine, created = svc.import_host(
-                    external_uid=str(inp["external_uid"]),
-                    name=str(inp["name"]),
-                    site=str(inp["site"]),
-                    owner_project_id=inp.get("project_id"),
-                    pool_id=inp.get("pool_id"),
-                    management_mode=mode,
-                    online=bool(inp.get("online", True)),
-                    address=inp.get("address"),
-                    gpu=inp.get("gpu"),
-                    cpu=inp.get("cpu"),
-                    ram=str(inp.get("ram", "0")),
-                    labels=inp.get("labels"),
-                )
+                machine, created = _import_host(inp, pid)
                 return {
                     "status": "SUCCEEDED",
                     "progress": 1.0,
@@ -170,7 +209,7 @@ def create_app(
                 }
 
             if op == "infra.sync_inventory":
-                summary = svc.sync_site(str(inp["site"]))
+                summary = svc.sync_site(str(inp["site"]), project_id=pid)
                 return {
                     "status": "SUCCEEDED",
                     "progress": 1.0,
@@ -179,7 +218,7 @@ def create_app(
                 }
 
             if op == "infra.destroy_machine":
-                result = svc.destroy_machine(str(inp["external_uid"]))
+                result = svc.destroy_machine(str(inp["external_uid"]), project_id=pid)
                 return {
                     "status": "SUCCEEDED",
                     "progress": 1.0,
@@ -193,7 +232,7 @@ def create_app(
                         target_kind=TargetKind(str(inp["target_kind"])),
                         site=str(inp["site"]),
                         otlp_gateway_endpoint=str(inp["otlp_gateway_endpoint"]),
-                        project_id=inp.get("project_id"),
+                        project_id=pid,
                         has_nvidia_gpu=bool(inp.get("has_nvidia_gpu", False)),
                         scrape_interval_seconds=int(inp.get("scrape_interval_seconds", 15)),
                         buffer_max_mb=int(inp.get("buffer_max_mb", 256)),
@@ -245,15 +284,15 @@ def create_app(
     ) -> dict[str, Any]:
         body = payload or {}
         pid = int(body["project_id"]) if body.get("project_id") is not None else None
-        _enforce_delegation(
+        pid = _enforce_delegation(
             authorization,
             required_scopes=cap_scopes.get(capability_name, ()),
             project_id=pid,
         )
         if capability_name == "infra.inventory.read":
             return {
-                "sites": [s.to_dict() for s in svc.store.list_sites()],
-                "machines": svc.list_machines(site=body.get("site"), project_id=body.get("project_id")),
+                "sites": svc.list_sites(pid),
+                "machines": svc.list_machines(site=body.get("site"), project_id=pid),
             }
         if capability_name == "infra.collector.profile":
             return render_collector_profile(
@@ -261,7 +300,7 @@ def create_app(
                     target_kind=TargetKind(str(body["target_kind"])),
                     site=str(body["site"]),
                     otlp_gateway_endpoint=str(body["otlp_gateway_endpoint"]),
-                    project_id=body.get("project_id"),
+                    project_id=pid,
                     has_nvidia_gpu=bool(body.get("has_nvidia_gpu", False)),
                     scrape_interval_seconds=int(body.get("scrape_interval_seconds", 15)),
                     buffer_max_mb=int(body.get("buffer_max_mb", 256)),
@@ -289,19 +328,11 @@ def create_app(
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
         if capability_name == "infra.host.import":
-            mode = ManagementMode(str(body.get("management_mode", "observe-only")))
-            machine, created = svc.import_host(
-                external_uid=str(body["external_uid"]),
-                name=str(body["name"]),
-                site=str(body["site"]),
-                owner_project_id=body.get("project_id"),
-                management_mode=mode,
-                online=bool(body.get("online", True)),
-            )
+            machine, created = _import_host(body, pid)
             return {"created": created, "machine": machine.to_dict()}
         if capability_name == "infra.machine.destroy":
             try:
-                return svc.destroy_machine(str(body["external_uid"]))
+                return svc.destroy_machine(str(body["external_uid"]), project_id=pid)
             except ObserveOnlyProtectionError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except KeyError as exc:

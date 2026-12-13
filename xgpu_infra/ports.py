@@ -7,6 +7,7 @@ import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from threading import RLock
 from typing import Any, Protocol
 
 import httpx
@@ -28,6 +29,10 @@ class CoreInventoryPort(Protocol):
     def import_host(self, machine: Machine) -> CoreImportResult: ...
 
 
+class CoreUnavailable(RuntimeError):
+    pass
+
+
 class HttpCoreInventoryAdapter:
     """Calls XGPU Core ``POST /compute/v1/import-host`` using a scoped service-account token."""
 
@@ -37,6 +42,8 @@ class HttpCoreInventoryAdapter:
         self.timeout_seconds = timeout_seconds
 
     def import_host(self, machine: Machine) -> CoreImportResult:
+        if not self.core_base_url or not self.bearer_token:
+            raise CoreUnavailable("Core inventory sync is not configured")
         resp = httpx.post(
             f"{self.core_base_url}/compute/v1/import-host",
             json=machine.to_core_import_payload(),
@@ -86,6 +93,7 @@ class FakeCoreInventoryAdapter:
 
 
 class InventoryStore(Protocol):
+    def ensure_site(self, name: str) -> None: ...
     def upsert_site(self, site: Site) -> Site: ...
     def list_sites(self) -> list[Site]: ...
     def get_machine(self, external_uid: str) -> Machine | None: ...
@@ -94,10 +102,168 @@ class InventoryStore(Protocol):
     def list_machines(self, *, site: str | None = None, project_id: int | None = None) -> list[Machine]: ...
 
 
-class SqliteInventoryStore:
+def _timestamp(value: str | datetime) -> datetime:
+    return value if isinstance(value, datetime) else datetime.fromisoformat(value)
+
+
+def _json(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+class SqlInventoryStore:
+    """Shared parameterized inventory queries. Identifiers are static."""
+
+    def _execute(self, query: str, params: tuple = ()) -> list[tuple]:
+        raise NotImplementedError
+
+    def ensure_site(self, name: str) -> None:
+        site = Site(name=name)
+        self._execute(
+            """INSERT INTO sites (name, location, region, description, created_at)
+               VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING""",
+            (name, site.location, site.region, site.description, site.created_at.isoformat()),
+        )
+
+    def upsert_site(self, site: Site) -> Site:
+        rows = self._execute(
+            """
+            INSERT INTO sites (name, location, region, description, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+                location = excluded.location,
+                region = excluded.region,
+                description = excluded.description
+            RETURNING created_at
+            """,
+            (site.name, site.location, site.region, site.description, site.created_at.isoformat()),
+        )
+        return replace(site, created_at=_timestamp(rows[0][0]))
+
+    def list_sites(self) -> list[Site]:
+        rows = self._execute(
+            "SELECT name, location, region, description, created_at FROM sites ORDER BY name"
+        )
+        return [
+            Site(
+                name=r[0],
+                location=r[1],
+                region=r[2],
+                description=r[3],
+                created_at=_timestamp(r[4]),
+            )
+            for r in rows
+        ]
+
+    @staticmethod
+    def _row_to_machine(r: tuple[Any, ...]) -> Machine:
+        return Machine(
+            external_uid=r[0],
+            name=r[1],
+            site=r[2],
+            owner_project_id=r[3],
+            pool_id=r[4],
+            management_mode=ManagementMode(r[5]),
+            resource_version=int(r[6]),
+            online=bool(r[7]),
+            address=r[8],
+            gpu=tuple(_json(r[9])),
+            cpu=_json(r[10]) if r[10] else None,
+            ram=r[11],
+            labels=_json(r[12]),
+            core_server_id=r[13],
+            last_observed_at=_timestamp(r[14]),
+            last_synced_at=_timestamp(r[15]) if r[15] else None,
+        )
+
+    def get_machine(self, external_uid: str) -> Machine | None:
+        row = self._execute(
+            """
+            SELECT external_uid, name, site, owner_project_id, pool_id, management_mode,
+                   resource_version, online, address, gpu_json, cpu_json, ram, labels_json,
+                   core_server_id, last_observed_at, last_synced_at
+            FROM machines WHERE external_uid = ?
+            """,
+            (external_uid,),
+        )
+        return self._row_to_machine(row[0]) if row else None
+
+    def save_machine(self, machine: Machine) -> Machine:
+        self._execute(
+            """
+            INSERT INTO machines (
+                external_uid, name, site, owner_project_id, pool_id, management_mode,
+                resource_version, online, address, gpu_json, cpu_json, ram, labels_json,
+                core_server_id, last_observed_at, last_synced_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(external_uid) DO UPDATE SET
+                name = excluded.name,
+                site = excluded.site,
+                owner_project_id = excluded.owner_project_id,
+                pool_id = excluded.pool_id,
+                management_mode = excluded.management_mode,
+                resource_version = excluded.resource_version,
+                online = excluded.online,
+                address = excluded.address,
+                gpu_json = excluded.gpu_json,
+                cpu_json = excluded.cpu_json,
+                ram = excluded.ram,
+                labels_json = excluded.labels_json,
+                core_server_id = excluded.core_server_id,
+                last_observed_at = excluded.last_observed_at,
+                last_synced_at = excluded.last_synced_at
+            """,
+            (
+                machine.external_uid,
+                machine.name,
+                machine.site,
+                machine.owner_project_id,
+                machine.pool_id,
+                machine.management_mode.value,
+                machine.resource_version,
+                machine.online,
+                machine.address,
+                json.dumps(list(machine.gpu)),
+                json.dumps(machine.cpu) if machine.cpu is not None else None,
+                machine.ram,
+                json.dumps(machine.labels),
+                machine.core_server_id,
+                machine.last_observed_at.isoformat(),
+                machine.last_synced_at.isoformat() if machine.last_synced_at else None,
+            ),
+        )
+        return replace(machine)
+
+    def delete_machine(self, external_uid: str) -> bool:
+        cur = self._execute("DELETE FROM machines WHERE external_uid = ? RETURNING external_uid", (external_uid,))
+        return bool(cur)
+
+    def list_machines(self, *, site: str | None = None, project_id: int | None = None) -> list[Machine]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if site is not None:
+            clauses.append("site = ?")
+            params.append(site)
+        if project_id is not None:
+            clauses.append("owner_project_id = ?")
+            params.append(project_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._execute(
+            f"""
+            SELECT external_uid, name, site, owner_project_id, pool_id, management_mode,
+                   resource_version, online, address, gpu_json, cpu_json, ram, labels_json,
+                   core_server_id, last_observed_at, last_synced_at
+            FROM machines {where} ORDER BY external_uid
+            """,
+            tuple(params),
+        )
+        return [self._row_to_machine(r) for r in rows]
+
+
+class SqliteInventoryStore(SqlInventoryStore):
     """Zero-dependency durable plugin store (SQLite by default for local-lab)."""
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
+        self._lock = RLock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.execute(
             """
@@ -134,138 +300,6 @@ class SqliteInventoryStore:
         )
         self._conn.commit()
 
-    def upsert_site(self, site: Site) -> Site:
-        self._conn.execute(
-            """
-            INSERT INTO sites (name, location, region, description, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                location = excluded.location,
-                region = excluded.region,
-                description = excluded.description
-            """,
-            (site.name, site.location, site.region, site.description, site.created_at.isoformat()),
-        )
-        self._conn.commit()
-        return site
-
-    def list_sites(self) -> list[Site]:
-        rows = self._conn.execute(
-            "SELECT name, location, region, description, created_at FROM sites ORDER BY name"
-        ).fetchall()
-        return [
-            Site(
-                name=r[0],
-                location=r[1],
-                region=r[2],
-                description=r[3],
-                created_at=datetime.fromisoformat(r[4]),
-            )
-            for r in rows
-        ]
-
-    @staticmethod
-    def _row_to_machine(r: tuple[Any, ...]) -> Machine:
-        return Machine(
-            external_uid=r[0],
-            name=r[1],
-            site=r[2],
-            owner_project_id=r[3],
-            pool_id=r[4],
-            management_mode=ManagementMode(r[5]),
-            resource_version=int(r[6]),
-            online=bool(r[7]),
-            address=r[8],
-            gpu=tuple(json.loads(r[9])),
-            cpu=json.loads(r[10]) if r[10] else None,
-            ram=r[11],
-            labels=json.loads(r[12]),
-            core_server_id=r[13],
-            last_observed_at=datetime.fromisoformat(r[14]),
-            last_synced_at=datetime.fromisoformat(r[15]) if r[15] else None,
-        )
-
-    def get_machine(self, external_uid: str) -> Machine | None:
-        row = self._conn.execute(
-            """
-            SELECT external_uid, name, site, owner_project_id, pool_id, management_mode,
-                   resource_version, online, address, gpu_json, cpu_json, ram, labels_json,
-                   core_server_id, last_observed_at, last_synced_at
-            FROM machines WHERE external_uid = ?
-            """,
-            (external_uid,),
-        ).fetchone()
-        return self._row_to_machine(row) if row else None
-
-    def save_machine(self, machine: Machine) -> Machine:
-        self._conn.execute(
-            """
-            INSERT INTO machines (
-                external_uid, name, site, owner_project_id, pool_id, management_mode,
-                resource_version, online, address, gpu_json, cpu_json, ram, labels_json,
-                core_server_id, last_observed_at, last_synced_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(external_uid) DO UPDATE SET
-                name = excluded.name,
-                site = excluded.site,
-                owner_project_id = excluded.owner_project_id,
-                pool_id = excluded.pool_id,
-                management_mode = excluded.management_mode,
-                resource_version = excluded.resource_version,
-                online = excluded.online,
-                address = excluded.address,
-                gpu_json = excluded.gpu_json,
-                cpu_json = excluded.cpu_json,
-                ram = excluded.ram,
-                labels_json = excluded.labels_json,
-                core_server_id = excluded.core_server_id,
-                last_observed_at = excluded.last_observed_at,
-                last_synced_at = excluded.last_synced_at
-            """,
-            (
-                machine.external_uid,
-                machine.name,
-                machine.site,
-                machine.owner_project_id,
-                machine.pool_id,
-                machine.management_mode.value,
-                machine.resource_version,
-                1 if machine.online else 0,
-                machine.address,
-                json.dumps(list(machine.gpu)),
-                json.dumps(machine.cpu) if machine.cpu is not None else None,
-                machine.ram,
-                json.dumps(machine.labels),
-                machine.core_server_id,
-                machine.last_observed_at.isoformat(),
-                machine.last_synced_at.isoformat() if machine.last_synced_at else None,
-            ),
-        )
-        self._conn.commit()
-        return replace(machine)
-
-    def delete_machine(self, external_uid: str) -> bool:
-        cur = self._conn.execute("DELETE FROM machines WHERE external_uid = ?", (external_uid,))
-        self._conn.commit()
-        return cur.rowcount > 0
-
-    def list_machines(self, *, site: str | None = None, project_id: int | None = None) -> list[Machine]:
-        clauses: list[str] = []
-        params: list[Any] = []
-        if site is not None:
-            clauses.append("site = ?")
-            params.append(site)
-        if project_id is not None:
-            clauses.append("owner_project_id = ?")
-            params.append(project_id)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = self._conn.execute(
-            f"""
-            SELECT external_uid, name, site, owner_project_id, pool_id, management_mode,
-                   resource_version, online, address, gpu_json, cpu_json, ram, labels_json,
-                   core_server_id, last_observed_at, last_synced_at
-            FROM machines {where} ORDER BY external_uid
-            """,
-            tuple(params),
-        ).fetchall()
-        return [self._row_to_machine(r) for r in rows]
+    def _execute(self, query: str, params: tuple = ()) -> list[tuple]:
+        with self._lock, self._conn:
+            return self._conn.execute(query, params).fetchall()

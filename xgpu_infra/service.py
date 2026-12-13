@@ -24,6 +24,16 @@ class InfraInventoryService:
     def register_site(self, name: str, *, location: str = "local-lab", region: str = "local", description: str = "") -> Site:
         return self.store.upsert_site(Site(name=name, location=location, region=region, description=description))
 
+    def list_sites(self, project_id: int | None = None) -> list[dict[str, Any]]:
+        counts: dict[str, int] = {}
+        for machine in self.store.list_machines(project_id=project_id):
+            counts[machine.site] = counts.get(machine.site, 0) + 1
+        return [
+            {**site.to_dict(), "machine_count": counts.get(site.name, 0)}
+            for site in self.store.list_sites()
+            if project_id is None or site.name in counts
+        ]
+
     def import_host(
         self,
         *,
@@ -47,8 +57,13 @@ class InfraInventoryService:
         - Offline updates ``online=False`` without destroying the machine record.
         """
         now = now or datetime.now(UTC)
-        self.register_site(site)
+        if not site.strip() or not name.strip() or not external_uid.strip():
+            raise ValueError("Site, name and external UID are required")
         existing = self.store.get_machine(external_uid)
+        if existing and existing.owner_project_id != owner_project_id and owner_project_id is not None:
+            raise ValueError("Host belongs to another project")
+        if len(site) > 128 or len(external_uid) > 128 or len(name) > 200:
+            raise ValueError("Site, external UID or host name too long")
         next_rev = (existing.resource_version + 1) if existing is not None else 1
 
         machine = Machine(
@@ -70,13 +85,14 @@ class InfraInventoryService:
         )
         sync_res = self.core.import_host(machine)
         synced = replace(machine, core_server_id=sync_res.server_id, last_synced_at=now)
+        self.store.ensure_site(site)
         self.store.save_machine(synced)
         return synced, sync_res.created
 
-    def sync_site(self, site: str, *, now: datetime | None = None) -> dict[str, Any]:
+    def sync_site(self, site: str, *, project_id: int | None = None, now: datetime | None = None) -> dict[str, Any]:
         """Idempotently re-sync every machine of ``site`` into XGPU Core."""
         now = now or datetime.now(UTC)
-        machines = self.store.list_machines(site=site)
+        machines = self.store.list_machines(site=site, project_id=project_id)
         created_count = 0
         updated_count = 0
         for machine in machines:
@@ -97,10 +113,10 @@ class InfraInventoryService:
     def list_machines(self, *, site: str | None = None, project_id: int | None = None) -> list[dict[str, Any]]:
         return [m.to_dict() for m in self.store.list_machines(site=site, project_id=project_id)]
 
-    def destroy_machine(self, external_uid: str) -> dict[str, Any]:
+    def destroy_machine(self, external_uid: str, *, project_id: int | None = None) -> dict[str, Any]:
         """Destroy a managed machine; strictly refuses observe-only machines (ADR A07)."""
         machine = self.store.get_machine(external_uid)
-        if machine is None:
+        if machine is None or (project_id is not None and machine.owner_project_id != project_id):
             raise KeyError(f"Machine {external_uid!r} not found")
         if machine.management_mode == ManagementMode.OBSERVE_ONLY:
             raise ObserveOnlyProtectionError(

@@ -4,12 +4,12 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
 
 ## Responsibilities & Boundaries
 
-- Owns `Site` / `Location` and `Machine` inventory in its own durable plugin store (`SqliteInventoryStore` by default for local-lab).
+- Owns `Site` / `Location` and `Machine` inventory in its own durable plugin store (PostgreSQL or SQLite).
 - Syncs discovered hosts into XGPU Core **exclusively** through the versioned Core API `POST /compute/v1/import-host` — never writes directly to Core PostgreSQL tables.
 - Supports graduated `ManagementMode`:
   - `observe-only`: discovers & syncs host inventory/freshness without installing an agent, without taking ownership into Terraform, and strictly refuses `infra.destroy_machine` (`409 Conflict`).
   - `execution`: agent runs workloads while host lifecycle remains external.
-  - `managed`: full infrastructure lifecycle managed by `xgpu-infra`.
+  - `managed`: records management intent. The inventory operations do not provision, stop or decommission physical hosts.
 - Exposes PLG01-compliant `plugin.manifest.json`, `GET /health`, `GET /manifest`, `POST /operations/execute`, and `POST /capabilities/{name}`.
 
 ## Delegation (fail-closed)
@@ -17,18 +17,13 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
 - `XGPU_DELEGATION_SECRET` is **required**: the plugin refuses to start without it. It must equal `XGPU_DELEGATION_SECRET` of XGPU Core (a key used only for delegation, never Core's `SECRET_KEY`).
 - `XGPU_PLUGIN_INSECURE_DEV_MODE=true` skips token verification for local development only; it is ignored when `XGPU_ENV=production`.
 
-## Running as a container
+## Deployment with Core
 
-Every release publishes `ghcr.io/tbs093a/xgpu-plugin-infra:<version>` (and `:latest`). The service
-listens on port 8000. Environment:
+1. Run `psql -f provision.sql` in the XGPU database once as its administrator, with a generated `INFRA_PASSWORD` environment variable. Infra connects as the new non-superuser role. It applies versioned DDL in `xgpu_infra/postgres.py` on startup, scoped to schema `xgpu_infra`.
+2. Create a private env file outside the repository (mode 0600). Set `XGPU_INFRA_DSN=postgresql://xgpu_infra:<encoded-password>@postgres:5432/xgpu`, `XGPU_CORE_TOKEN` (Bearer credential with only `servers:write`) and `XGPU_INFRA_WRITERS` (space-separated delegated actor IDs such as `user:1`). Without the writer list, delegated operation scopes alone govern writes. The overlay inherits the delegation key from the base Compose service.
+3. Build the image, set `XGPU_INFRA_IMAGE_TAG` and `XGPU_INFRA_ENV_FILE` (absolute path) and append `compose.infra.yml` as a second Compose file. Recreate just `xgpu-plugin-infra`. The overlay uses `XGPU_CORE_URL=http://backend:9090`.
+4. Register the service's GET /manifest via POST /plugins/register with base_url http://xgpu-plugin-infra:8000. Enable it if new. Core maps operations to MCP and renders the Infrastructure pages from the stored manifest. Re-register after upgrading it.
 
-- `XGPU_DELEGATION_SECRET`: the backend's delegation key (required).
-- `XGPU_INFRA_DB` (default `/data/infra.db`, a volume): the inventory database.
-- `XGPU_CORE_URL` / `XGPU_CORE_TOKEN` (optional): push the inventory to the xgpu Core API.
+Sites are global. Use Sites to add a location and import a host by stable external UID. Import and site sync call Core synchronously. A failed sync does not report a simulated server ID. A site sync may complete partially, so retry using the same UIDs. Inventory sync is one way. Existing Core servers are not adopted. Use observe-only for inventory. Agent enrollment is separate. Removing a record from Infra leaves the Core server and host untouched.
 
-```bash
-docker run -d -p 8000:8000 -e XGPU_DELEGATION_SECRET=... ghcr.io/tbs093a/xgpu-plugin-infra:latest
-```
-
-Then install it in xgpu: Plugins -> Available on GitHub -> Install, with the service URL the
-backend reaches (in docker compose: `http://xgpu-plugin-infra:8000`).
+Without a DSN the container uses SQLite at /data/infra.db. Changing stores does not migrate old records. Check and export any existing inventory first. Use an isolated database with TEST_INFRA_DSN to exercise the PostgreSQL tests.

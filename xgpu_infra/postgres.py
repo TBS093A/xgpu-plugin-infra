@@ -1,0 +1,58 @@
+"""Infra owns its schema. Provision the role/schema separately from runtime migrations."""
+import psycopg
+
+from xgpu_infra.ports import SqlInventoryStore
+
+_MIGRATIONS = (
+    """
+    CREATE TABLE sites (
+        name text PRIMARY KEY CHECK (length(trim(name)) BETWEEN 1 AND 128),
+        location text NOT NULL,
+        region text NOT NULL,
+        description text NOT NULL,
+        created_at timestamptz NOT NULL
+    );
+    CREATE TABLE machines (
+        external_uid text PRIMARY KEY CHECK (length(trim(external_uid)) BETWEEN 1 AND 128),
+        name text NOT NULL,
+        site text NOT NULL REFERENCES sites(name),
+        owner_project_id integer,
+        pool_id integer,
+        management_mode text NOT NULL CHECK (management_mode IN ('observe-only','execution','managed')),
+        resource_version integer NOT NULL CHECK (resource_version > 0),
+        online boolean NOT NULL,
+        address text,
+        gpu_json jsonb NOT NULL,
+        cpu_json jsonb,
+        ram text NOT NULL,
+        labels_json jsonb NOT NULL,
+        core_server_id integer,
+        last_observed_at timestamptz NOT NULL,
+        last_synced_at timestamptz
+    );
+    CREATE INDEX machines_site ON machines(site);
+    CREATE INDEX machines_project ON machines(owner_project_id);
+    """,
+)
+
+
+class PostgresInventoryStore(SqlInventoryStore):
+    def __init__(self, dsn: str):
+        self._dsn = dsn
+        with self._connect() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext('xgpu_infra.migrations'))")
+            conn.execute("CREATE TABLE IF NOT EXISTS schema_versions (version integer PRIMARY KEY)")
+            version = conn.execute("SELECT coalesce(max(version),0) FROM schema_versions").fetchone()[0]
+            if version > len(_MIGRATIONS):
+                raise RuntimeError("Infra database is newer than this plugin")
+            for i, migration in enumerate(_MIGRATIONS[version:], start=version + 1):
+                conn.execute(migration)
+                conn.execute("INSERT INTO schema_versions VALUES (%s)", (i,))
+
+    def _connect(self):
+        return psycopg.connect(self._dsn, options="-c search_path=xgpu_infra", connect_timeout=5)
+
+    def _execute(self, query: str, params: tuple = ()) -> list[tuple]:
+        with self._connect() as conn:
+            cursor = conn.execute(query.replace("?", "%s"), params)
+            return cursor.fetchall() if cursor.description else []

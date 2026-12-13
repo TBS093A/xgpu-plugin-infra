@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "infra",
@@ -28,7 +28,7 @@
     {
       "name": "infra.machine.destroy",
       "version": "1.0.0",
-      "description": "Destroy a managed machine (refused for observe-only machines).",
+      "description": "Remove a managed inventory record only. Core and the host are unchanged.",
       "required_scopes": ["infra:destroy"]
     },
     {
@@ -45,6 +45,36 @@
     }
   ],
   "operations": [
+    {
+      "name": "infra.list_sites",
+      "summary": "List infrastructure sites with their inventory counts",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": ["infra:read"],
+      "input_schema": {"type": "object", "properties": {}},
+      "output_schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object"}}}}
+    },
+    {
+      "name": "infra.register_site",
+      "summary": "Create or update a site by name",
+      "description": "Set location, region and description for a global site. Existing host assignments are preserved.",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": ["infra:import"],
+      "input_schema": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string", "maxLength": 128, "description": "Stable site identifier used by hosts"},
+          "location": {"type": "string", "default": "local-lab"},
+          "region": {"type": "string", "default": "local"},
+          "description": {"type": "string"}
+        }
+      },
+      "output_schema": {"type": "object", "properties": {"site": {"type": "object"}}}
+    },
     {
       "name": "infra.list_machines",
       "summary": "List discovered machines across local-lab sites",
@@ -126,12 +156,13 @@
         "type": "object",
         "required": ["external_uid", "name", "site"],
         "properties": {
-          "external_uid": {"type": "string"},
+          "external_uid": {"type": "string", "description": "Stable host ID. Import again with this ID to update the host."},
+          "address": {"type": "string"},
           "name": {"type": "string"},
           "site": {"type": "string"},
           "project_id": {"type": "integer"},
           "management_mode": {"type": "string", "enum": ["observe-only", "execution", "managed"]},
-          "online": {"type": "boolean"},
+          "online": {"type": "boolean", "default": false},
           "gpu": {"type": "array"},
           "cpu": {"type": "object"},
           "ram": {"type": "string"}
@@ -157,7 +188,7 @@
     },
     {
       "name": "infra.destroy_machine",
-      "summary": "Destroy a managed machine (observe-only machines are protected)",
+      "summary": "Remove a non-observe-only record from Infra only. Does not stop the host or remove its Core server.",
       "mode": "async",
       "mutating": true,
       "idempotent": false,
@@ -183,7 +214,7 @@
             "id": "machines",
             "label": "Machines",
             "icon": "fa-server",
-            "lead": "Hosts discovered across local-lab sites: who manages them, whether they are online, and how fresh the data is.",
+            "lead": "Hosts imported through Infra. Each host links to a server in XGPU Core.",
             "layout": [
               {
                 "type": "grid",
@@ -191,7 +222,7 @@
                 "children": [
                   {"type": "stat", "props": {"operation": "infra.list_machines", "path": "items.length", "label": "Machines", "hint": "across all sites"}},
                   {"type": "stat", "props": {"operation": "infra.list_machines", "path": "site_count", "label": "Sites", "hint": "with discovered hosts"}},
-                  {"type": "stat", "props": {"operation": "infra.list_machines", "path": "online_count", "label": "Online", "hint": "answering their collector"}}
+                  {"type": "stat", "props": {"operation": "infra.list_machines", "path": "online_count", "label": "Online", "hint": "at last observation"}}
                 ]
               },
               {
@@ -206,7 +237,8 @@
                     {"key": "site", "format": "badge"},
                     {"key": "management_mode", "label": "Managed by"},
                     {"key": "online", "format": "bool"},
-                    {"key": "gpu", "label": "GPUs", "format": "list"},
+                    {"key": "core_server_id", "label": "Core ID"},
+                    {"key": "last_synced_at", "label": "Synced", "format": "ago"},
                     {"key": "address", "format": "code"},
                     {"key": "last_observed_at", "label": "Seen", "format": "ago"}
                   ],
@@ -215,18 +247,46 @@
                     {"operation": "infra.import_host", "label": "Import host", "icon": "fa-plus"}
                   ],
                   "row_actions": [
-                    {
-                      "operation": "infra.destroy_machine",
-                      "label": "Destroy",
-                      "tone": "danger",
-                      "input": {"external_uid": "{{row.external_uid}}"},
-                      "confirm": "Destroy this machine? Its workloads stop and it leaves the inventory."
-                    }
+                    {"operation": "infra.import_host", "label": "Edit", "form": true, "input": {
+                      "external_uid": "{{row.external_uid}}", "site": "{{row.site}}", "name": "{{row.name}}",
+                      "management_mode": "{{row.management_mode}}", "address": "{{row.address}}", "online": "{{row.online}}",
+                      "ram": "{{row.ram}}", "gpu": "{{row.gpu}}", "cpu": "{{row.cpu}}", "project_id": "{{row.owner_project_id}}"
+                    }}
                   ],
-                  "empty": "No machines discovered yet: sync a site or import a host."
+                  "empty": "Import a host to start tracking machines."
                 }
               },
               {"type": "operation_history", "props": {"title": "Recent infrastructure operations", "operations": ["infra.sync_inventory", "infra.import_host", "infra.destroy_machine"]}}
+            ]
+          },
+          {
+            "id": "sites",
+            "label": "Sites",
+            "icon": "fa-building",
+            "lead": "Create a site, assign hosts and sync its machines with XGPU Core.",
+            "layout": [
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Sites",
+                  "operation": "infra.list_sites",
+                  "items": "items",
+                  "row_key": "name",
+                  "columns": [
+                    {"key": "name"}, {"key": "location"}, {"key": "region", "format": "badge"},
+                    {"key": "description"}, {"key": "machine_count", "label": "Hosts"}
+                  ],
+                  "actions": [{"operation": "infra.register_site", "label": "Add site", "icon": "fa-plus"}],
+                  "row_actions": [
+                    {"operation": "infra.register_site", "label": "Edit", "form": true, "input": {
+                      "name": "{{row.name}}", "location": "{{row.location}}", "region": "{{row.region}}", "description": "{{row.description}}"
+                    }},
+                    {"operation": "infra.import_host", "label": "Add host", "form": true, "input": {"site": "{{row.name}}"}},
+                    {"operation": "infra.sync_inventory", "label": "Sync", "input": {"site": "{{row.name}}"}}
+                  ],
+                  "empty": "Add a site to group your hosts."
+                }
+              }
             ]
           },
           {

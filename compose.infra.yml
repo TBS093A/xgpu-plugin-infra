@@ -1,0 +1,10 @@
+# Overlay for the xgpu Compose stack. Paths resolve from its first Compose file.
+services:
+  xgpu-plugin-infra:
+    image: ghcr.io/tbs093a/xgpu-plugin-infra:${XGPU_INFRA_IMAGE_TAG:?set the tested plugin image tag}
+    depends_on:
+      postgres: {condition: service_healthy}
+    env_file:
+      - ${XGPU_INFRA_ENV_FILE:?set the absolute path to the private Infra env file}
+    environment:
+      XGPU_CORE_URL: http://backend:9090

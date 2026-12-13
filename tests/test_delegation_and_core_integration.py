@@ -136,3 +136,23 @@ def test_production_startup_requires_delegation_secret(monkeypatch):
         assert c.get("/health").status_code == 200
 
 
+
+
+def test_signed_project_filters_omitted_input_and_writer_is_enforced(monkeypatch):
+    from xgpu_infra.ports import FakeCoreInventoryAdapter, SqliteInventoryStore
+    from xgpu_infra.service import InfraInventoryService
+
+    service = InfraInventoryService(SqliteInventoryStore(), FakeCoreInventoryAdapter())
+    service.import_host(external_uid="other", name="other", site="private", owner_project_id=2)
+    client = TestClient(create_app(service, delegation_secret="test"))
+    token = _mint_core_delegation_token(
+        secret="test", audience="xgpu-infra", scopes=["infra:read", "infra:import"], project_id=1
+    )
+    auth = {"Authorization": f"Bearer {token}"}
+    response = client.post("/capabilities/infra.inventory.read", json={}, headers=auth)
+    assert response.json() == {"sites": [], "machines": []}
+    monkeypatch.setenv("XGPU_INFRA_WRITERS", "user:1")
+    response = client.post("/operations/execute", headers=auth, json={
+        "operation_id": "test", "operation_name": "infra.sync_inventory", "input": {"site": "private"}
+    })
+    assert response.status_code == 403
