@@ -156,3 +156,26 @@ def test_signed_project_filters_omitted_input_and_writer_is_enforced(monkeypatch
         "operation_id": "test", "operation_name": "infra.sync_inventory", "input": {"site": "private"}
     })
     assert response.status_code == 403
+
+
+def test_consumer_discovery_from_signed_caller_and_project():
+    from xgpu_infra.domain import Consumer
+    from xgpu_infra.ports import FakeCoreInventoryAdapter, SqliteInventoryStore
+    from xgpu_infra.service import InfraInventoryService
+
+    service = InfraInventoryService(SqliteInventoryStore(), FakeCoreInventoryAdapter())
+    for name, project, consumer in [
+        ("bot", 1, Consumer.HARNESS), ("render", 1, Consumer.ARTEX), ("trainer", 1, Consumer.CORE),
+        ("foreign", 2, Consumer.HARNESS), ("free", 1, Consumer.FREE),
+    ]:
+        service.import_host(external_uid=name, site=name, name=name, owner_project_id=project)
+        service.allocate(name, consumer, revision=1)
+    client = TestClient(create_app(service, delegation_secret="test"))
+    for caller, expected in [("xgpu-harness", "bot"), ("xgpu-artex", "render")]:
+        token = _mint_core_delegation_token(
+            secret="test", audience="xgpu-infra", scopes=["infra:read"], caller_plugin_id=caller
+        )
+        result = client.post("/capabilities/infra.inventory.read", json={"consumer": "core"},
+                             headers={"Authorization": f"Bearer {token}"}).json()
+        assert [m["name"] for m in result["machines"]] == [expected]
+        assert [s["name"] for s in result["sites"]] == [expected]

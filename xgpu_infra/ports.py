@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +13,13 @@ from typing import Any, Protocol
 
 import httpx
 
-from xgpu_infra.domain import Machine, ManagementMode, Site
+from xgpu_infra.domain import (
+    AllocationConflict,
+    Consumer,
+    Machine,
+    ManagementMode,
+    Site,
+)
 
 
 @dataclass(frozen=True)
@@ -21,6 +28,7 @@ class CoreImportResult:
     server_id: int
     management_mode: str
     agent_token_issued: bool = False
+    lifecycle: str | None = None
 
 
 class CoreInventoryPort(Protocol):
@@ -57,6 +65,7 @@ class HttpCoreInventoryAdapter:
             server_id=int(body["server"]["id"]),
             management_mode=str(body["server"]["management_mode"]),
             agent_token_issued=body.get("agent_token") is not None,
+            lifecycle=body["server"].get("lifecycle_state"),
         )
 
 
@@ -89,10 +98,25 @@ class FakeCoreInventoryAdapter:
             server_id=sid,
             management_mode=machine.management_mode.value,
             agent_token_issued=False,
+            lifecycle="CORDONED" if machine.management_mode == ManagementMode.OBSERVE_ONLY else "SCHEDULABLE",
         )
 
 
+# Shared by PostgreSQL migration 2 and the SQLite upgrade path.
+ALLOCATION_DDL = (
+    """ALTER TABLE machines ADD COLUMN consumer TEXT NOT NULL DEFAULT 'unassigned'
+       CHECK (consumer IN ('unassigned', 'core', 'harness', 'artex'))""",
+    "ALTER TABLE machines ADD COLUMN core_sync_started BOOLEAN NOT NULL DEFAULT FALSE",
+    "UPDATE machines SET consumer = 'core', core_sync_started = TRUE WHERE core_server_id IS NOT NULL",
+    "CREATE INDEX machines_consumer ON machines(consumer, owner_project_id)",
+)
+
+
 class InventoryStore(Protocol):
+    def machine_lock(self, uid: str) -> AbstractContextManager: ...
+    def set_consumer(self, machine: Machine, target: Consumer) -> None: ...
+    def begin_sync(self, machine: Machine) -> None: ...
+    def finish_sync(self, machine: Machine, server_id: int, now: datetime) -> None: ...
     def ensure_site(self, name: str) -> None: ...
     def upsert_site(self, site: Site) -> Site: ...
     def list_sites(self) -> list[Site]: ...
@@ -171,6 +195,8 @@ class SqlInventoryStore:
             ram=r[11],
             labels=_json(r[12]),
             core_server_id=r[13],
+            consumer=Consumer(r[16]),
+            core_sync_started=bool(r[17]),
             last_observed_at=_timestamp(r[14]),
             last_synced_at=_timestamp(r[15]) if r[15] else None,
         )
@@ -180,15 +206,41 @@ class SqlInventoryStore:
             """
             SELECT external_uid, name, site, owner_project_id, pool_id, management_mode,
                    resource_version, online, address, gpu_json, cpu_json, ram, labels_json,
-                   core_server_id, last_observed_at, last_synced_at
+                   core_server_id, last_observed_at, last_synced_at, consumer, core_sync_started
             FROM machines WHERE external_uid = ?
             """,
             (external_uid,),
         )
         return self._row_to_machine(row[0]) if row else None
 
+    def _checked_update(self, query: str, machine: Machine, *values: Any) -> None:
+        rows = self._execute(
+            query + " WHERE external_uid = ? AND resource_version = ? AND consumer = ? RETURNING external_uid",
+            (*values, machine.external_uid, machine.resource_version, machine.consumer.value),
+        )
+        if not rows:
+            raise AllocationConflict("Inventory changed. Refresh the machine before retrying.")
+
+    def set_consumer(self, machine: Machine, target: Consumer) -> None:
+        self._checked_update(
+            "UPDATE machines SET consumer = ?, core_sync_started = FALSE, resource_version = resource_version + 1",
+            machine, target.value,
+        )
+
+    def begin_sync(self, machine: Machine) -> None:
+        self._checked_update(
+            "UPDATE machines SET core_sync_started = TRUE, resource_version = resource_version + 1",
+            machine,
+        )
+
+    def finish_sync(self, machine: Machine, server_id: int, now: datetime) -> None:
+        self._checked_update(
+            "UPDATE machines SET core_server_id = ?, last_synced_at = ?",
+            replace(machine, resource_version=machine.resource_version + 1), server_id, now.isoformat(),
+        )
+
     def save_machine(self, machine: Machine) -> Machine:
-        self._execute(
+        rows = self._execute(
             """
             INSERT INTO machines (
                 external_uid, name, site, owner_project_id, pool_id, management_mode,
@@ -208,9 +260,10 @@ class SqlInventoryStore:
                 cpu_json = excluded.cpu_json,
                 ram = excluded.ram,
                 labels_json = excluded.labels_json,
-                core_server_id = excluded.core_server_id,
-                last_observed_at = excluded.last_observed_at,
-                last_synced_at = excluded.last_synced_at
+                last_observed_at = excluded.last_observed_at
+            WHERE machines.resource_version = excluded.resource_version - 1
+              AND machines.consumer = ?
+            RETURNING external_uid
             """,
             (
                 machine.external_uid,
@@ -229,12 +282,15 @@ class SqlInventoryStore:
                 machine.core_server_id,
                 machine.last_observed_at.isoformat(),
                 machine.last_synced_at.isoformat() if machine.last_synced_at else None,
+                machine.consumer.value,
             ),
         )
+        if not rows:
+            raise AllocationConflict("Machine changed during import")
         return replace(machine)
 
     def delete_machine(self, external_uid: str) -> bool:
-        cur = self._execute("DELETE FROM machines WHERE external_uid = ? RETURNING external_uid", (external_uid,))
+        cur = self._execute("DELETE FROM machines WHERE external_uid = ? AND consumer = 'unassigned' RETURNING external_uid", (external_uid,))
         return bool(cur)
 
     def list_machines(self, *, site: str | None = None, project_id: int | None = None) -> list[Machine]:
@@ -251,7 +307,7 @@ class SqlInventoryStore:
             f"""
             SELECT external_uid, name, site, owner_project_id, pool_id, management_mode,
                    resource_version, online, address, gpu_json, cpu_json, ram, labels_json,
-                   core_server_id, last_observed_at, last_synced_at
+                   core_server_id, last_observed_at, last_synced_at, consumer, core_sync_started
             FROM machines {where} ORDER BY external_uid
             """,
             tuple(params),
@@ -261,6 +317,9 @@ class SqlInventoryStore:
 
 class SqliteInventoryStore(SqlInventoryStore):
     """Zero-dependency durable plugin store (SQLite by default for local-lab)."""
+
+    def machine_lock(self, uid: str) -> AbstractContextManager:
+        return self._lock
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self._lock = RLock()
@@ -298,6 +357,12 @@ class SqliteInventoryStore(SqlInventoryStore):
             )
             """
         )
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(machines)")}
+        if "consumer" not in columns:
+            with self._conn:
+                self._conn.execute("BEGIN")
+                for statement in ALLOCATION_DDL:
+                    self._conn.execute(statement)
         self._conn.commit()
 
     def _execute(self, query: str, params: tuple = ()) -> list[tuple]:

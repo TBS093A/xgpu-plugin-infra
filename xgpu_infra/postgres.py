@@ -1,7 +1,10 @@
 """Infra owns its schema. Provision the role/schema separately from runtime migrations."""
+from contextlib import contextmanager
+
 import psycopg
 
-from xgpu_infra.ports import SqlInventoryStore
+from xgpu_infra.domain import AllocationConflict
+from xgpu_infra.ports import ALLOCATION_DDL, SqlInventoryStore
 
 _MIGRATIONS = (
     """
@@ -33,6 +36,7 @@ _MIGRATIONS = (
     CREATE INDEX machines_site ON machines(site);
     CREATE INDEX machines_project ON machines(owner_project_id);
     """,
+    ";\n".join(ALLOCATION_DDL),
 )
 
 
@@ -48,6 +52,17 @@ class PostgresInventoryStore(SqlInventoryStore):
             for i, migration in enumerate(_MIGRATIONS[version:], start=version + 1):
                 conn.execute(migration)
                 conn.execute("INSERT INTO schema_versions VALUES (%s)", (i,))
+
+    @contextmanager
+    def machine_lock(self, uid: str):
+        # Serialize HTTP publication and withdrawal across all plugin replicas.
+        with self._connect() as conn:
+            locked = conn.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 1))", (uid,)
+            ).fetchone()[0]
+            if not locked:
+                raise AllocationConflict("A machine operation is already in progress")
+            yield
 
     def _connect(self):
         return psycopg.connect(self._dsn, options="-c search_path=xgpu_infra", connect_timeout=5)

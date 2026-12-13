@@ -2,13 +2,14 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "infra",
   "scopes": [
     "infra:read",
     "infra:import",
+    "infra:allocate",
     "infra:destroy",
     "infra:scan"
   ],
@@ -45,6 +46,26 @@
     }
   ],
   "operations": [
+    {
+      "name": "infra.allocate_machine",
+      "summary": "Assign a free machine or release a drained machine",
+      "description": "Use the latest resource_version from infra.list_machines. Release before switching. Confirm workloads have stopped to release. Infra parks published Core servers before release.",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": false,
+      "required_scopes": ["infra:allocate"],
+      "input_schema": {
+        "type": "object",
+        "required": ["external_uid", "resource_version", "consumer"],
+        "properties": {
+          "external_uid": {"type": "string", "title": "Machine ID"},
+          "resource_version": {"type": "integer", "title": "Inventory revision"},
+          "consumer": {"type": "string", "enum": ["unassigned", "core", "harness", "artex"], "description": "Core is for training. Select unassigned to release. Stop agents before release. Infra parks published Core servers."},
+          "drained": {"type": "boolean", "title": "I confirm all workloads and agents have stopped (release only)"}
+        }
+      },
+      "output_schema": {"type": "object", "properties": {"machine": {"type": "object"}}}
+    },
     {
       "name": "infra.list_sites",
       "summary": "List infrastructure sites with their inventory counts",
@@ -146,7 +167,7 @@
     {
       "name": "infra.import_host",
       "summary": "Import an existing VM or bare-metal host into XGPU",
-      "description": "Idempotently imports a host in observe-only, execution, or managed mode via Core API.",
+      "description": "Register or update a host in Infra. New hosts are unassigned.",
       "mode": "sync",
       "mutating": true,
       "idempotent": true,
@@ -160,7 +181,6 @@
           "address": {"type": "string"},
           "name": {"type": "string"},
           "site": {"type": "string"},
-          "project_id": {"type": "integer"},
           "management_mode": {"type": "string", "enum": ["observe-only", "execution", "managed"]},
           "online": {"type": "boolean", "default": false},
           "gpu": {"type": "array"},
@@ -171,8 +191,8 @@
     },
     {
       "name": "infra.sync_inventory",
-      "summary": "Re-sync all discovered hosts of a site into XGPU Core",
-      "description": "Idempotently pushes freshness and hardware snapshots through Core /compute/v1/import-host.",
+      "summary": "Publish only Core-assigned hosts at this site",
+      "description": "Publish only Core-assigned hosts. Re-enabling scheduling after a previous release requires an operator in Core.",
       "mode": "async",
       "mutating": true,
       "idempotent": true,
@@ -214,7 +234,7 @@
             "id": "machines",
             "label": "Machines",
             "icon": "fa-server",
-            "lead": "Hosts imported through Infra. Each host links to a server in XGPU Core.",
+            "lead": "Assign a machine to Core training, Harness or Artex. Use Project machines to add hosts to a project. Sync publishes Core assignments only.",
             "layout": [
               {
                 "type": "grid",
@@ -235,7 +255,8 @@
                   "columns": [
                     {"key": "name"},
                     {"key": "site", "format": "badge"},
-                    {"key": "management_mode", "label": "Managed by"},
+                    {"key": "consumer", "label": "Assigned to", "format": "badge"},
+                    {"key": "owner_project_id", "label": "Project"},
                     {"key": "online", "format": "bool"},
                     {"key": "core_server_id", "label": "Core ID"},
                     {"key": "last_synced_at", "label": "Synced", "format": "ago"},
@@ -243,20 +264,49 @@
                     {"key": "last_observed_at", "label": "Seen", "format": "ago"}
                   ],
                   "actions": [
-                    {"operation": "infra.sync_inventory", "label": "Sync site", "icon": "fa-arrows-rotate"},
+                    {"operation": "infra.sync_inventory", "label": "Sync Core", "icon": "fa-arrows-rotate"},
                     {"operation": "infra.import_host", "label": "Import host", "icon": "fa-plus"}
                   ],
                   "row_actions": [
+                    {"operation": "infra.allocate_machine", "label": "Assign / release", "form": true, "input": {
+                      "external_uid": "{{row.external_uid}}", "consumer": "{{row.consumer}}", "resource_version": "{{row.resource_version}}"
+                    }},
                     {"operation": "infra.import_host", "label": "Edit", "form": true, "input": {
                       "external_uid": "{{row.external_uid}}", "site": "{{row.site}}", "name": "{{row.name}}",
                       "management_mode": "{{row.management_mode}}", "address": "{{row.address}}", "online": "{{row.online}}",
-                      "ram": "{{row.ram}}", "gpu": "{{row.gpu}}", "cpu": "{{row.cpu}}", "project_id": "{{row.owner_project_id}}"
+                      "ram": "{{row.ram}}", "gpu": "{{row.gpu}}", "cpu": "{{row.cpu}}"
                     }}
                   ],
                   "empty": "Import a host to start tracking machines."
                 }
               },
-              {"type": "operation_history", "props": {"title": "Recent infrastructure operations", "operations": ["infra.sync_inventory", "infra.import_host", "infra.destroy_machine"]}}
+              {"type": "operation_history", "props": {"title": "Recent infrastructure operations", "operations": ["infra.allocate_machine", "infra.sync_inventory", "infra.import_host", "infra.destroy_machine"]}}
+            ]
+          },
+          {
+            "id": "project-machines",
+            "label": "Project machines",
+            "icon": "fa-layer-group",
+            "lead": "Add hosts to a Core project here. Use Machines to change assignments. Harness and Artex can only discover their own hosts in the selected project.",
+            "layout": [
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Project inventory",
+                  "operation": "infra.list_machines",
+                  "input": {"project_id": "{{project_id}}"},
+                  "items": "items",
+                  "row_key": "external_uid",
+                  "columns": [
+                    {"key": "name"}, {"key": "site"}, {"key": "consumer", "format": "badge"},
+                    {"key": "online", "format": "bool"}, {"key": "management_mode"}
+                  ],
+                  "actions": [
+                    {"operation": "infra.import_host", "label": "Add project host", "form": true, "icon": "fa-plus"}
+                  ],
+                  "empty": "No machines in this project."
+                }
+              }
             ]
           },
           {
@@ -282,7 +332,7 @@
                       "name": "{{row.name}}", "location": "{{row.location}}", "region": "{{row.region}}", "description": "{{row.description}}"
                     }},
                     {"operation": "infra.import_host", "label": "Add host", "form": true, "input": {"site": "{{row.name}}"}},
-                    {"operation": "infra.sync_inventory", "label": "Sync", "input": {"site": "{{row.name}}"}}
+                    {"operation": "infra.sync_inventory", "label": "Sync Core", "confirm": "Publish Core assignments at this site? Other consumers will be skipped.", "input": {"site": "{{row.name}}"}}
                   ],
                   "empty": "Add a site to group your hosts."
                 }

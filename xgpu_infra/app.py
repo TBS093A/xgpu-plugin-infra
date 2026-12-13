@@ -27,7 +27,7 @@ from xgpu_infra.delegation import (
     resolve_delegation_secret,
     verify_delegation_token,
 )
-from xgpu_infra.domain import ManagementMode
+from xgpu_infra.domain import AllocationConflict, Consumer, ManagementMode
 from xgpu_infra.ports import (
     CoreUnavailable,
     HttpCoreInventoryAdapter,
@@ -91,6 +91,10 @@ def create_app(
     }
     app.state.infra_service = svc
 
+    @app.exception_handler(AllocationConflict)
+    def allocation_conflict(request, exc):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     @app.exception_handler(CoreUnavailable)
     @app.exception_handler(httpx.HTTPError)
     def sync_error(request, exc):
@@ -123,12 +127,12 @@ def create_app(
         *,
         required_scopes: tuple[str, ...],
         project_id: int | None = None,
-    ) -> int | None:
+    ) -> tuple[int | None, Consumer | None]:
         secret = resolve_delegation_secret(delegation_secret)
         if secret is None:
             if is_delegation_secret_required():
                 raise HTTPException(status_code=503, detail="Delegation secret is required in production")
-            return project_id
+            return project_id, None
         token = extract_bearer_token(authorization)
         if not token:
             raise HTTPException(status_code=401, detail="Missing Bearer delegation token")
@@ -143,7 +147,14 @@ def create_app(
             writers = os.getenv("XGPU_INFRA_WRITERS", "").split()
             if writers and set(required_scopes) - {"infra:read"} and claims.actor_id not in writers:
                 raise HTTPException(status_code=403, detail="Infra operator required")
-            return claims.project_id
+            consumer = None
+            if claims.caller_plugin_id:
+                consumer = {"xgpu-harness": Consumer.HARNESS, "xgpu-artex": Consumer.ARTEX}.get(
+                    claims.caller_plugin_id
+                )
+                if consumer is None or claims.project_id is None or required_scopes != ("infra:read",):
+                    raise HTTPException(status_code=403, detail="Project-scoped inventory read required")
+            return claims.project_id, consumer
         except DelegationAuthError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -163,10 +174,18 @@ def create_app(
         op = body.operation_name
         inp = body.input or {}
         pid = int(inp["project_id"]) if inp.get("project_id") is not None else None
-        pid = _enforce_delegation(authorization, required_scopes=op_scopes.get(op, ()), project_id=pid)
+        pid, consumer = _enforce_delegation(authorization, required_scopes=op_scopes.get(op, ()), project_id=pid)
         try:
+            if op == "infra.allocate_machine":
+                output = svc.allocate(
+                    str(inp["external_uid"]), Consumer(inp["consumer"]),
+                    revision=int(inp["resource_version"]), project_id=pid,
+                    drained=inp.get("drained") is True,
+                )
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": {"machine": output}}
+
             if op == "infra.list_sites":
-                return {"status": "SUCCEEDED", "progress": 1.0, "output": {"items": svc.list_sites(pid)}}
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": {"items": svc.list_sites(pid, consumer=consumer)}}
 
             if op == "infra.register_site":
                 if pid is not None:
@@ -183,7 +202,7 @@ def create_app(
                 return {"status": "SUCCEEDED", "progress": 1.0, "output": {"site": site.to_dict()}}
 
             if op == "infra.list_machines":
-                items = svc.list_machines(site=inp.get("site"), project_id=pid)
+                items = svc.list_machines(site=inp.get("site"), project_id=pid, consumer=consumer)
                 return {
                     "status": "SUCCEEDED",
                     "progress": 1.0,
@@ -203,7 +222,6 @@ def create_app(
                     "progress": 1.0,
                     "steps": [
                         {"name": "record_machine", "status": "SUCCEEDED"},
-                        {"name": "sync_core_api", "status": "SUCCEEDED"},
                     ],
                     "output": {"created": created, "machine": machine.to_dict()},
                 }
@@ -284,15 +302,15 @@ def create_app(
     ) -> dict[str, Any]:
         body = payload or {}
         pid = int(body["project_id"]) if body.get("project_id") is not None else None
-        pid = _enforce_delegation(
+        pid, consumer = _enforce_delegation(
             authorization,
             required_scopes=cap_scopes.get(capability_name, ()),
             project_id=pid,
         )
         if capability_name == "infra.inventory.read":
             return {
-                "sites": svc.list_sites(pid),
-                "machines": svc.list_machines(site=body.get("site"), project_id=pid),
+                "sites": svc.list_sites(pid, consumer=consumer),
+                "machines": svc.list_machines(site=body.get("site"), project_id=pid, consumer=consumer),
             }
         if capability_name == "infra.collector.profile":
             return render_collector_profile(

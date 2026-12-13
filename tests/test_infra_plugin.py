@@ -18,7 +18,7 @@ def _client() -> tuple[TestClient, FakeCoreInventoryAdapter]:
 
 def test_health_and_manifest_contract():
     client, _ = _client()
-    assert client.get("/health").json() == {"status": "ok", "plugin_id": "xgpu-infra", "version": "1.2.0"}
+    assert client.get("/health").json() == {"status": "ok", "plugin_id": "xgpu-infra", "version": "1.3.0"}
     manifest = client.get("/manifest").json()
     assert manifest["id"] == "xgpu-infra"
     assert manifest["tool_namespace"] == "infra"
@@ -51,10 +51,16 @@ def test_inf01_local_host_import_idempotent_observe_only_and_offline_safe():
     assert out1["created"] is True
     assert out1["machine"]["owner_project_id"] == 7
     assert out1["machine"]["management_mode"] == "observe-only"
-    assert out1["machine"]["core_server_id"] == 1
+    assert out1["machine"]["core_server_id"] is None
+    assert out1["machine"]["consumer"] == "unassigned"
+    assert not core.calls
     assert out1["machine"]["freshness_seconds"] >= 0.0
 
-    # Second import / sync is strictly idempotent (same core_server_id, created=False)
+    assignment = client.post("/operations/execute", json={
+        "operation_id": "assign", "operation_name": "infra.allocate_machine",
+        "input": {"external_uid": "lab-host-01", "consumer": "core", "resource_version": 1},
+    })
+    assert assignment.status_code == 200 and not core.calls
     r2 = client.post(
         "/operations/execute",
         json={
@@ -64,7 +70,7 @@ def test_inf01_local_host_import_idempotent_observe_only_and_offline_safe():
         },
     )
     assert r2.status_code == 200
-    assert r2.json()["output"] == {"site": "local-lab", "total": 1, "created": 0, "updated": 1}
+    assert r2.json()["output"] == {"site": "local-lab", "total": 1, "created": 1, "updated": 0}
 
     # Marking offline updates status without destroying the machine
     r3 = client.post(
@@ -98,7 +104,8 @@ def test_inf01_local_host_import_idempotent_observe_only_and_offline_safe():
         },
     )
     assert blocked.status_code == 409 and "observe-only" in blocked.text
-    assert len(core.calls) == 3
+    assert listed[0]["core_server_id"] == 1
+    assert len(core.calls) == 1
 
 
 def test_capability_inventory_read_and_managed_destroy():

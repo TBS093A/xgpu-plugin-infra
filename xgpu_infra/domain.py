@@ -8,6 +8,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 
+class Consumer(str, enum.Enum):
+    FREE = "unassigned"
+    CORE = "core"
+    HARNESS = "harness"
+    ARTEX = "artex"
+
+
+class AllocationConflict(RuntimeError):
+    """The machine changed or is still reserved."""
+
+
 class ManagementMode(str, enum.Enum):
     """Graduated adoption lifecycle for local-lab and cloud machines (ADR A07)."""
 
@@ -55,6 +66,9 @@ class Machine:
     last_observed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     last_synced_at: datetime | None = None
 
+    consumer: Consumer = Consumer.FREE
+    core_sync_started: bool = False
+
     def freshness_seconds(self, now: datetime | None = None) -> float:
         ref = now or datetime.now(UTC)
         obs = self.last_observed_at
@@ -99,6 +113,8 @@ class Machine:
             "ram": self.ram,
             "labels": dict(self.labels),
             "core_server_id": self.core_server_id,
+            "consumer": self.consumer.value,
+            "core_sync_started": self.core_sync_started,
             "last_observed_at": self.last_observed_at.isoformat(),
             "last_synced_at": self.last_synced_at.isoformat() if self.last_synced_at else None,
             "freshness_seconds": round(self.freshness_seconds(now), 2),
