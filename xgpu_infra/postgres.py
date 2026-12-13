@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import psycopg
 
 from xgpu_infra.domain import AllocationConflict
+from xgpu_infra.environments import CLOUD_DDL
 from xgpu_infra.ports import ALLOCATION_DDL, SqlInventoryStore
 
 _MIGRATIONS = (
@@ -37,6 +38,7 @@ _MIGRATIONS = (
     CREATE INDEX machines_project ON machines(owner_project_id);
     """,
     ";\n".join(ALLOCATION_DDL),
+    ";\n".join(CLOUD_DDL),
 )
 
 

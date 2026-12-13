@@ -11,9 +11,10 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from xgpu_infra import __version__
+from xgpu_infra.catalog import CatalogError
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
     TargetKind,
@@ -28,6 +29,7 @@ from xgpu_infra.delegation import (
     verify_delegation_token,
 )
 from xgpu_infra.domain import AllocationConflict, Consumer, ManagementMode
+from xgpu_infra.environments import Environment, ProjectCloud
 from xgpu_infra.ports import (
     CoreUnavailable,
     HttpCoreInventoryAdapter,
@@ -37,6 +39,17 @@ from xgpu_infra.ports import (
 from xgpu_infra.service import InfraInventoryService, ObserveOnlyProtectionError
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "plugin.manifest.json"
+
+
+CLOUD_OPERATIONS = {
+    "infra.list_profiles": lambda c, pid, data: {"items": c.accounts(pid)},
+    "infra.refresh_catalog": lambda c, pid, data: c.refresh(pid, str(data["profile"])),
+    "infra.list_server_types": lambda c, pid, data: {
+        "items": c.types(pid, str(data.get("profile", "")), str(data.get("search", "")))
+    },
+    "infra.save_environment": lambda c, pid, data: c.save(pid, Environment.model_validate(data)),
+    "infra.list_environments": lambda c, pid, data: {"items": c.store.environments(pid)},
+}
 
 
 class OperationExecuteRequest(BaseModel):
@@ -90,6 +103,7 @@ def create_app(
         for cap in manifest_doc.get("capabilities", [])
     }
     app.state.infra_service = svc
+    cloud = ProjectCloud(svc.store)
 
     @app.exception_handler(AllocationConflict)
     def allocation_conflict(request, exc):
@@ -145,7 +159,7 @@ def create_app(
                 required_scopes=required_scopes,
             )
             writers = os.getenv("XGPU_INFRA_WRITERS", "").split()
-            if writers and set(required_scopes) - {"infra:read"} and claims.actor_id not in writers:
+            if writers and set(required_scopes) - {"infra:read", "infra:cloud-read"} and claims.actor_id not in writers:
                 raise HTTPException(status_code=403, detail="Infra operator required")
             consumer = None
             if claims.caller_plugin_id:
@@ -176,6 +190,20 @@ def create_app(
         pid = int(inp["project_id"]) if inp.get("project_id") is not None else None
         pid, consumer = _enforce_delegation(authorization, required_scopes=op_scopes.get(op, ()), project_id=pid)
         try:
+            if op in CLOUD_OPERATIONS:
+                if pid is None or pid <= 0 or consumer is not None:
+                    raise HTTPException(status_code=403, detail="Choose a Core project")
+                data = {k: v for k, v in inp.items() if k != "project_id"}
+                try:
+                    output = CLOUD_OPERATIONS[op](cloud, pid, data)
+                except CatalogError as exc:
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                except ValidationError as exc:
+                    err = exc.errors(include_input=False)[0]
+                    field = ".".join(map(str, err["loc"]))
+                    raise HTTPException(status_code=422, detail=f"{field}: {err['msg']}") from exc
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": output}
+
             if op == "infra.allocate_machine":
                 output = svc.allocate(
                     str(inp["external_uid"]), Consumer(inp["consumer"]),
