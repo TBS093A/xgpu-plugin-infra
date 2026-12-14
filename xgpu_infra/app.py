@@ -29,8 +29,9 @@ from xgpu_infra.delegation import (
     resolve_delegation_secret,
     verify_delegation_token,
 )
-from xgpu_infra.domain import ManagementMode
+from xgpu_infra.domain import PLUGIN_ID, ManagementMode
 from xgpu_infra.ports import (
+    CoreApiError,
     CoreInventoryPort,
     CoreSyncUnavailableError,
     DisabledCoreInventoryAdapter,
@@ -49,6 +50,7 @@ from xgpu_infra.quarantine import (
 )
 from xgpu_infra.service import (
     InfraInventoryService,
+    MachineDrainingError,
     MachineOwnershipError,
     ObserveOnlyProtectionError,
 )
@@ -156,8 +158,12 @@ def _domain_errors_as_http() -> Iterator[None]:
         yield
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (ObserveOnlyProtectionError, MachineOwnershipError) as exc:
+    except (ObserveOnlyProtectionError, MachineOwnershipError, MachineDrainingError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CoreApiError as exc:
+        # Core's own refusals (403/404/409/422) reach the caller as they are; anything else is a bad gateway
+        status = exc.status_code if 400 <= exc.status_code < 500 else 502
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
     except (QuarantineNotConfiguredError, CoreSyncUnavailableError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (ValueError, QuarantinePathError) as exc:
@@ -187,7 +193,7 @@ def create_app(
         require_delegation_secret_on_startup(delegation_secret)
         yield
 
-    app = FastAPI(title="xgpu-infra", version=__version__, lifespan=_lifespan)
+    app = FastAPI(title=PLUGIN_ID, version=__version__, lifespan=_lifespan)
     svc = service or build_default_service()
     manifest_doc = load_manifest()
     op_scopes = {
@@ -238,7 +244,7 @@ def create_app(
     def health() -> dict[str, Any]:
         return {
             "status": "ok",
-            "plugin_id": "xgpu-infra",
+            "plugin_id": PLUGIN_ID,
             "version": __version__,
             "core_sync": getattr(svc.core, "sync_mode", "custom"),
         }
@@ -272,7 +278,13 @@ def create_app(
             if op == "infra.sync_inventory":
                 return _succeeded("sync_site", svc.sync_site(str(inp["site"]), project_id=pid))
             if op == "infra.destroy_machine":
-                return _succeeded("destroy_machine", svc.destroy_machine(str(inp["external_uid"]), project_id=pid))
+                return _succeeded(
+                    "retire_in_core", svc.destroy_machine(str(inp["external_uid"]), project_id=pid), "forget_machine"
+                )
+            if op == "infra.change_management_mode":
+                mode = ManagementMode(str(inp["management_mode"]))
+                result = svc.change_management_mode(str(inp["external_uid"]), mode, project_id=pid)
+                return _succeeded("change_management_mode", result, "sync_core_api")
             if op == "infra.render_collector_profile":
                 return _succeeded("render_collector_profile", render_collector_profile(_collector_request(inp, pid)))
             if op == "infra.scan_source":

@@ -2,9 +2,9 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "integration",
-  "core_api_range": ">=2.1.0,<3.0.0",
+  "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
   "scopes": [
     "infra:read",
@@ -28,7 +28,7 @@
     {
       "name": "infra.machine.destroy",
       "version": "1.0.0",
-      "description": "Destroy a managed machine (refused for observe-only machines).",
+      "description": "Retire a machine from XGPU and forget it (refused for observe-only machines).",
       "required_scopes": ["infra:destroy"]
     },
     {
@@ -142,7 +142,7 @@
       "name": "infra.sync_inventory",
       "summary": "Re-sync all discovered hosts of a site into XGPU Core",
       "description": "Idempotently pushes freshness and hardware snapshots through Core /compute/v1/import-host.",
-      "mode": "async",
+      "mode": "sync",
       "mutating": true,
       "idempotent": true,
       "default_deadline_seconds": 180,
@@ -157,17 +157,36 @@
     },
     {
       "name": "infra.destroy_machine",
-      "summary": "Destroy a managed machine (observe-only machines are protected)",
-      "mode": "async",
+      "summary": "Retire a machine from XGPU and forget it (observe-only machines are protected)",
+      "description": "Core drains its work first (409 while attempts run: call again), then parks the host and revokes its agent token. The host itself is not torn down.",
+      "mode": "sync",
       "mutating": true,
-      "idempotent": false,
-      "default_deadline_seconds": 300,
+      "idempotent": true,
+      "default_deadline_seconds": 60,
       "required_scopes": ["infra:destroy"],
       "input_schema": {
         "type": "object",
         "required": ["external_uid"],
         "properties": {
           "external_uid": {"type": "string"}
+        }
+      }
+    },
+    {
+      "name": "infra.change_management_mode",
+      "summary": "Promote or demote a machine between observe-only, execution and managed",
+      "description": "Promotion out of observe-only keeps the host cordoned until the agent runs (issue its token in XGPU, install it, uncordon). Demotion to observe-only revokes the agent token and is refused while work runs.",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "default_deadline_seconds": 60,
+      "required_scopes": ["infra:import"],
+      "input_schema": {
+        "type": "object",
+        "required": ["external_uid", "management_mode"],
+        "properties": {
+          "external_uid": {"type": "string"},
+          "management_mode": {"type": "string", "enum": ["observe-only", "execution", "managed"]}
         }
       }
     }
@@ -216,17 +235,22 @@
                   ],
                   "row_actions": [
                     {
+                      "operation": "infra.change_management_mode",
+                      "label": "Change mode",
+                      "input": {"external_uid": "{{row.external_uid}}"}
+                    },
+                    {
                       "operation": "infra.destroy_machine",
-                      "label": "Destroy",
+                      "label": "Retire",
                       "tone": "danger",
                       "input": {"external_uid": "{{row.external_uid}}"},
-                      "confirm": "Destroy this machine? Its workloads stop and it leaves the inventory."
+                      "confirm": "Retire this machine from XGPU? Its work is drained first, then its agent is revoked and it leaves the inventory."
                     }
                   ],
                   "empty": "No machines discovered yet: sync a site or import a host."
                 }
               },
-              {"type": "operation_history", "props": {"title": "Recent infrastructure operations", "operations": ["infra.sync_inventory", "infra.import_host", "infra.destroy_machine"]}}
+              {"type": "operation_history", "props": {"title": "Recent infrastructure operations", "operations": ["infra.sync_inventory", "infra.import_host", "infra.change_management_mode", "infra.destroy_machine"]}}
             ]
           },
           {

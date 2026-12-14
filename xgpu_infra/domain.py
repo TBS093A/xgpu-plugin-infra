@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+# The plugin's id: the manifest's ``id`` and the provenance of every host it imports into Core.
+PLUGIN_ID = "xgpu-infra"
+
 
 class ManagementMode(str, enum.Enum):
     """Graduated adoption lifecycle for local-lab and cloud machines (ADR A07)."""
@@ -66,7 +69,7 @@ class Machine:
 
     def to_core_import_payload(self) -> dict[str, Any]:
         return {
-            "external_plugin_id": "xgpu-infra",
+            "external_plugin_id": PLUGIN_ID,
             "external_uid": self.external_uid,
             "external_resource_version": f"rev-{self.resource_version}",
             "name": self.name,
@@ -82,6 +85,9 @@ class Machine:
             "online": self.online,
             "observed_at": self.last_observed_at.isoformat(),
         }
+
+    def to_core_retire_payload(self) -> dict[str, Any]:
+        return {"external_plugin_id": PLUGIN_ID, "external_uid": self.external_uid}
 
     def to_dict(self, now: datetime | None = None) -> dict[str, Any]:
         return {

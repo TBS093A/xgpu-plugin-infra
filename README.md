@@ -10,6 +10,16 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
   - `observe-only`: discovers & syncs host inventory/freshness without installing an agent, without taking ownership into Terraform, and strictly refuses `infra.destroy_machine` (`409 Conflict`).
   - `execution`: agent runs workloads while host lifecycle remains external.
   - `managed`: full infrastructure lifecycle managed by `xgpu-infra`.
+- `infra.change_management_mode` moves a machine between modes through Core (core API ≥ 2.2.0):
+  promotion out of `observe-only` keeps the host **cordoned** until the agent runs — issue its token
+  in XGPU (`POST /servers/{id}/token`), install the agent, uncordon; the token never travels through
+  this plugin, whose operation output is kept in Core's history. Demotion to `observe-only` revokes
+  the agent token and is refused while work runs on the host.
+- `infra.destroy_machine` **retires** the machine through Core's `POST /compute/v1/retire-host`:
+  Core drains the host's work first (the operation answers `409` while attempts run — run it again),
+  then parks the host (MAINTENANCE, OFFLINE, agent token revoked) and the plugin forgets it. The host
+  itself is not torn down: there is no provisioner in production.
+- Every operation runs synchronously within its declared deadline (`mode: sync`).
 - Exposes PLG01-compliant `plugin.manifest.json`, `GET /health`, `GET /manifest`, `POST /operations/execute`, and `POST /capabilities/{name}`.
 
 ## Delegation (fail-closed)
