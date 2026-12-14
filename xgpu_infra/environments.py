@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from xgpu_infra.catalog import Profile, ServerType, fetch_types, profiles
 from xgpu_infra.domain import AllocationConflict
+from xgpu_infra.vault import Vault
 
 
 class Environment(BaseModel):
@@ -27,12 +28,29 @@ class Environment(BaseModel):
     revision: int = Field(default=0, ge=0)
 
 
+HOURS = 730
+
+
+def quote(currency: str, hourly: str, market: str, as_of: str) -> dict:
+    return {"currency": currency, "hourly_net": hourly, "monthly_net": format(Decimal(hourly) * HOURS, "f"),
+            "rate_market": market, "rate_as_of": as_of}
+
+
 class CatalogStore(Protocol):
+    def credentials(self, pid: int) -> list[tuple[str, int, str]]: ...
+    def write_credentials(self, pid: int, name: str, revision: int, encrypted: str) -> bool: ...
+    def save_rates(self, provider: str, market: str, data: dict) -> None: ...
+    def rates(self, provider: str = "", market: str = "") -> list[tuple[str, str, dict]]: ...
     def save_catalog(self, pid: int, profile: str, data: dict) -> None: ...
     def catalogs(self, pid: int) -> dict[str, dict]: ...
     def clear_catalog(self, pid: int, profile: str) -> None: ...
     def environments(self, pid: int) -> list[dict]: ...
     def save_environment(self, pid: int, name: str, revision: int, data: dict) -> None: ...
+
+
+RATE_DDL = """CREATE TABLE IF NOT EXISTS public_rates (
+    provider TEXT NOT NULL, market TEXT NOT NULL, snapshot TEXT NOT NULL,
+    PRIMARY KEY(provider, market))"""
 
 
 CLOUD_DDL = (
@@ -50,6 +68,35 @@ class SqlCatalogStore:
 
     def _execute(self, query: str, params: tuple = ()) -> list[tuple]:
         raise NotImplementedError
+
+    def credentials(self, pid: int) -> list[tuple[str, int, str]]:
+        return self._execute("SELECT name,revision,encrypted FROM cloud_credentials WHERE project_id=?", (pid,))
+
+    def write_credentials(self, pid: int, name: str, revision: int, encrypted: str) -> bool:
+        if revision == 0:
+            return bool(self._execute(
+                """INSERT INTO cloud_credentials(project_id,name,revision,encrypted)
+                   VALUES (?,?,1,?) ON CONFLICT(project_id,name) DO NOTHING RETURNING revision""",
+                (pid, name, encrypted)))
+        return bool(self._execute(
+            """UPDATE cloud_credentials SET encrypted=?, revision=revision+1
+               WHERE project_id=? AND name=? AND revision=? RETURNING revision""",
+            (encrypted, pid, name, revision)))
+
+    def save_rates(self, provider: str, market: str, data: dict) -> None:
+        self._execute(
+            """INSERT INTO public_rates(provider,market,snapshot) VALUES (?,?,?)
+               ON CONFLICT(provider,market) DO UPDATE SET snapshot=excluded.snapshot""",
+            (provider, market, json.dumps(data)),
+        )
+
+    def rates(self, provider: str = "", market: str = "") -> list[tuple[str, str, dict]]:
+        rows = self._execute(
+            """SELECT provider,market,snapshot FROM public_rates
+               WHERE (?='' OR provider=?) AND (?='' OR market=?) ORDER BY provider,market""",
+            (provider, provider, market, market),
+        )
+        return [(p, m, json.loads(data)) for p, m, data in rows]
 
     def save_catalog(self, pid: int, profile: str, data: dict) -> None:
         self._execute(
@@ -99,14 +146,14 @@ def _identity(p: Profile) -> dict:
     return {"profile": p.name, "provider": p.provider, "location": p.location}
 
 
-def _regions(pid: int) -> dict[str, Profile]:
+def _regions(pid: int, vault: Vault) -> dict[str, tuple[int, Profile]]:
     # Only an operator may grant additional regions. '@' cannot occur in profile names.
     result = profiles(pid)
     for source in list(result.values()):
         for location in source.allowed_locations:
             if location != source.location:
                 result[f"{source.name}@{location}"] = source.model_copy(update={"location": location})
-    return result
+    return {**{k: (0, v) for k, v in result.items()}, **vault.records(pid)}
 
 
 def estimate(pools: list[dict]) -> dict:
@@ -124,12 +171,17 @@ def estimate(pools: list[dict]) -> dict:
 class ProjectCloud:
     def __init__(self, store: CatalogStore):
         self.store = store
+        self.vault = Vault(store)
 
     def _snapshots(self, pid: int):
         saved = self.store.catalogs(pid)
-        for key, profile in _regions(pid).items():
+        for key, (revision, profile) in _regions(pid, self.vault).items():
             meta = {**_identity(profile), "profile": key}
+            if revision:
+                meta["credential_revision"] = revision
             snapshot = saved.get(key, {})
+            if snapshot.get("credential_revision", 0) != revision:
+                snapshot = {}
             if any(snapshot.get(k) != v for k, v in meta.items()):
                 snapshot = {}
             rows = snapshot.get("types", [])
@@ -142,17 +194,41 @@ class ProjectCloud:
         return [meta for meta, _ in self._snapshots(pid)]
 
     def disconnect(self, pid: int, name: str) -> dict:
-        if name not in _regions(pid):
+        if name not in _regions(pid, self.vault):
             raise ValueError("No matching cloud profile in this project")
         self.store.clear_catalog(pid, name)
         return {"profile": name, "status": "Disconnected"}
 
+    def offers(self, provider: str = "", market: str = "", search: str = "", offset: int = 0) -> dict:
+        if offset < 0:
+            raise ValueError("Invalid offset")
+        items = []
+        total = 0
+        for p, m, snap in self.store.rates(provider, market):
+            for sku, price in sorted(snap["prices"].items()):
+                if search.lower() not in sku.lower():
+                    continue
+                if offset <= total < offset + 100:
+                    items.append({"key": f"{p}/{m}/{sku}", "provider": p, "sku": sku,
+                                  **quote(snap["currency"], price, m, snap["as_of"])})
+                total += 1
+        return {"items": items, "total": total, "next_offset": offset + 100 if total > offset + 100 else None}
+
     def refresh(self, pid: int, name: str) -> dict:
-        profile = _regions(pid).get(name)
+        revision, profile = _regions(pid, self.vault).get(name, (0, None))
         if not profile:
             raise ValueError("No matching cloud profile in this project")
         rows = [item.model_dump(mode="json") for item in fetch_types(profile)]
+        market = (profile.ovh_markets.get(profile.location) if profile.provider == "ovh" else profile.location)
+        if market and profile.provider in ("aws", "azure", "ovh"):
+            for _, _, snap in self.store.rates(profile.provider, market):
+                for row in rows:
+                    sku = row["name"].lower() if profile.provider == "ovh" else row["sku"]
+                    if price := snap["prices"].get(sku):
+                        row.update(quote(snap["currency"], price, market, snap["as_of"]))
         meta = {**_identity(profile), "profile": name, "refreshed_at": datetime.now(UTC).isoformat()}
+        if revision:
+            meta["credential_revision"] = revision
         self.store.save_catalog(pid, name, {**meta, "types": rows})
         return {**meta, "type_count": len(rows)}
 

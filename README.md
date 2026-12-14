@@ -75,4 +75,24 @@ A listed type does not guarantee capacity. Restriction, regional activation and 
 
 ### Cost estimates
 
-Hetzner profiles read the account currency from /pricing and regional net prices from /server_types. Both endpoints must be accessible. The estimates cover compute only. Monthly and hourly rates are alternative scenarios. Saved definitions retain prices as of catalog_at until explicitly updated. Project totals separate currencies and put missing monthly prices in an Unpriced row. AWS, Azure, GCP and OVH expose sizing only in this version. No provider invoice or usage records are fetched.
+Hetzner profiles read the account currency from /pricing and regional net prices from /server_types. Both endpoints must be accessible. The estimates cover compute only. Monthly and hourly rates are alternative scenarios. Saved definitions retain prices as of catalog_at until explicitly updated. Project totals separate currencies and put missing monthly prices in an Unpriced row. AWS, Azure and OVH use operator-imported price snapshots on the next catalog refresh. GCP exposes sizing only. No provider invoice or usage records are fetched.
+
+## Cloud settings
+
+Use HTTPS or a localhost tunnel. Add compose.vault.yml and set XGPU_VAULT_KEY_FILE to the absolute path of a protected random 32-byte binary key readable by UID 10001. Back it up separately from the database before storing real credentials. Changing this key without re-encrypting existing records makes them unreadable. On all replicas use the same persistent key. Browser challenges live in one process for 120 seconds and require sticky routing or one worker.
+
+Select a project in Cloud settings. Use a unique lowercase profile name, a region (zone on GCP) and revision 0. For rotation provide the current revision and all replacement fields. Credentials must permit regional catalog reads. Verification runs before persistence. Refresh Cloud catalog after saving. Clearing a cached catalog leaves credentials intact. Revoke compromised credentials at the provider. File-based profiles remain operator-managed.
+
+The browser encrypts form fields before submitting to Tower. Never paste secrets into a generic operation, MCP call, project label, or CLI argument. The plugin binds encrypted records to project, name and revision. Restrict permission to install plugins, manage credentials and access the running container. The plugin can decrypt stored credentials. The key must stay outside the database.
+
+## Public prices
+
+Run from the Compose directory. Each command replaces a single snapshot after a complete fetch. Repeat to update public prices. Existing project definitions keep their prices until saved again.
+
+```sh
+docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.rates aws eu-central-1
+docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.rates azure westeurope
+docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.rates ovh PL
+```
+
+Search in Public prices or infra.public_offers using provider, market, search and offset. AWS uses shared Linux On-Demand EC2, Azure uses standard consumption without Windows, Spot or Low Priority. OVH uses the explicitly selected subsidiary and optional product suffix, for example PL:3AZ. For file profiles specify ovh_markets as a map from region to billing market. No automatic market inference. Public monthly figures use 730 hours. Conflicting rates are omitted. Provider availability, actual invoices, credits, taxes and optional services require separate checks.

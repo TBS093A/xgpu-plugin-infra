@@ -27,6 +27,7 @@ class Profile(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
     provider: Provider
     location: Location
+    ovh_markets: dict[Location, str] = Field(default_factory=dict)
     allowed_locations: list[Location] = Field(default_factory=list, max_length=100)
     credentials: dict[str, SecretStr] = Field(exclude=True, repr=False)
 
@@ -46,6 +47,8 @@ class ServerType(BaseModel):
     gpu_count: int | None = None
     gpu_model: str | None = None
     enabled: bool | None = None
+    rate_market: str | None = None
+    rate_as_of: str | None = None
     architecture: str | None = None
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     hourly_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=10)

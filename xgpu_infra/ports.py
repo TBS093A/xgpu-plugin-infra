@@ -20,7 +20,8 @@ from xgpu_infra.domain import (
     ManagementMode,
     Site,
 )
-from xgpu_infra.environments import CLOUD_DDL, CatalogStore, SqlCatalogStore
+from xgpu_infra.environments import CLOUD_DDL, RATE_DDL, CatalogStore, SqlCatalogStore
+from xgpu_infra.vault import VAULT_DDL
 
 
 @dataclass(frozen=True)
@@ -364,7 +365,7 @@ class SqliteInventoryStore(SqlInventoryStore):
                 self._conn.execute("BEGIN")
                 for statement in ALLOCATION_DDL:
                     self._conn.execute(statement)
-        for statement in CLOUD_DDL:
+        for statement in (*CLOUD_DDL, RATE_DDL, VAULT_DDL):
             self._conn.execute(statement)
         self._conn.commit()
 

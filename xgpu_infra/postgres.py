@@ -4,8 +4,9 @@ from contextlib import contextmanager
 import psycopg
 
 from xgpu_infra.domain import AllocationConflict
-from xgpu_infra.environments import CLOUD_DDL
+from xgpu_infra.environments import CLOUD_DDL, RATE_DDL
 from xgpu_infra.ports import ALLOCATION_DDL, SqlInventoryStore
+from xgpu_infra.vault import VAULT_DDL
 
 _MIGRATIONS = (
     """
@@ -39,6 +40,8 @@ _MIGRATIONS = (
     """,
     ";\n".join(ALLOCATION_DDL),
     ";\n".join(CLOUD_DDL),
+    RATE_DDL,
+    VAULT_DDL,
 )
 
 

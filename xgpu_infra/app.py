@@ -43,6 +43,8 @@ MANIFEST_PATH = Path(__file__).resolve().parent.parent / "plugin.manifest.json"
 
 
 CLOUD_OPERATIONS = {
+    "infra.credential_challenge": lambda c, pid, data: c.vault.envelope.challenge(pid),
+    "infra.save_credentials": lambda c, pid, data: c.vault.save(pid, data),
     "infra.list_profiles": lambda c, pid, data: {"items": c.accounts(pid)},
     "infra.disconnect_profile": lambda c, pid, data: c.disconnect(pid, str(data["profile"])),
     "infra.estimate_costs": lambda c, pid, data: {"items": c.costs(pid)},
@@ -222,6 +224,10 @@ def create_app(
             request.state.infra_project = pid
             request.state.infra_id = body.operation_id
         try:
+            if op == "infra.public_offers":
+                result = cloud.offers(str(inp.get("provider", "")), str(inp.get("market", "")),
+                                      str(inp.get("search", "")), int(inp.get("offset") or 0))
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": result}
             if op in CLOUD_OPERATIONS:
                 if pid is None or pid <= 0 or consumer is not None:
                     raise HTTPException(status_code=403, detail="Choose a Core project")

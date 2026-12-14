@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "infra",
@@ -48,6 +48,21 @@
     }
   ],
   "operations": [
+    {"name":"infra.credential_challenge","summary":"Request a short-lived credential encryption key","mode":"sync","mutating":true,"idempotent":false,"required_scopes":["infra:cloud-write"],"input_schema":{"type":"object","properties":{}}},{"name":"infra.save_credentials","summary":"Receive an encrypted credential envelope only","mode":"sync","mutating":true,"idempotent":false,"required_scopes":["infra:cloud-write"],"input_schema":{"type":"object","properties":{"challenge":{"type":"string"},"nonce":{"type":"string"},"wrapped":{"type":"string"},"ciphertext":{"type":"string"}},"required":["challenge","nonce","wrapped","ciphertext"]}},
+
+    {
+      "name": "infra.public_offers",
+      "summary": "Search public Linux compute prices in batches of 100",
+      "mode":"sync", "mutating":false, "idempotent":true,
+      "required_scopes":["infra:cloud-read"],
+      "input_schema":{"type":"object","properties":{
+        "provider":{"type":"string","title":"Provider (aws, azure, ovh)"},
+        "market":{"type":"string","title":"Region or OVH market"},
+        "search":{"type":"string","title":"SKU contains"},
+        "offset":{"type":"integer","minimum":0,"default":0}
+      }},
+      "output_schema":{"type":"object","properties":{"items":{"type":"array"},"total":{"type":"integer"}}}
+    },
     {
       "name": "infra.list_profiles",
       "summary": "List cloud profiles enabled for this project",
@@ -446,6 +461,21 @@
       {
         "label": "Infrastructure",
         "pages": [
+          {"id":"settings","label":"Cloud settings","icon":"fa-key","lead":"Store a verified connection for this project. Use a read-only credential. Enter revision 0 for a new profile or the current revision to rotate. Refresh the catalog after saving.","layout":[{"type":"operation_table","props":{"title":"Credential revisions","operation":"infra.list_profiles","input":{"project_id":"{{project_id}}"},"items":"items","row_key":"profile","columns":[{"key":"profile"},{"key":"provider"},{"key":"location"},{"key":"credential_revision"}],"empty":"No profiles. Add a connection below.","row_actions":[],"actions":[]}},{"type":"operation_form","props":{"title":"Verify and encrypt credentials","operation":"infra.save_credentials","sealed_form":{"challenge":"infra.credential_challenge","selector":"provider","label":"Cloud provider","submit":"Verify and save","fields":[{"name":"name","label":"Profile name (lowercase, numbers and hyphens)"},{"name":"location","label":"Region or zone"},{"name":"revision","label":"Current revision","type":"number","default":0}],"variants":{"hetzner":[{"name":"token","label":"token","secret":true,"optional":false}],"aws":[{"name":"access_key_id","label":"access key id","secret":true,"optional":false},{"name":"secret_access_key","label":"secret access key","secret":true,"optional":false},{"name":"session_token","label":"Session token (temporary access only)","secret":true,"optional":true}],"ovh":[{"name":"cloud_project","label":"cloud project","secret":false,"optional":false},{"name":"client_id","label":"client id","secret":false,"optional":false},{"name":"client_secret","label":"client secret","secret":true,"optional":false},{"name":"market","label":"OVH price market (PL, PL:3AZ, DE or FR)","secret":false,"optional":true}],"azure":[{"name":"tenant_id","label":"tenant id","secret":false,"optional":false},{"name":"subscription_id","label":"subscription id","secret":false,"optional":false},{"name":"client_id","label":"client id","secret":false,"optional":false},{"name":"client_secret","label":"client secret","secret":true,"optional":false}],"gcp":[{"name":"cloud_project","label":"cloud project","secret":false,"optional":false},{"name":"client_email","label":"client email","secret":false,"optional":false},{"name":"private_key","label":"Private key (JSON escaped PEM)","secret":true,"optional":false}]}}}}]},
+
+          {
+            "id":"prices","label":"Public prices","icon":"fa-tags",
+            "lead":"Linux compute only. Monthly estimates assume 730 hours. Search by SKU, region or provider. Use offset 100, 200 and so on for more results. Prices do not indicate available capacity.",
+            "layout":[{"type":"operation_table","props":{
+              "title":"Public offers · 100 per page","operation":"infra.public_offers","input":{},
+              "items":"items","row_key":"key",
+              "columns":[{"key":"provider"},{"key":"rate_market","label":"Market"},{"key":"sku","label":"SKU"},
+                {"key":"currency"},{"key":"hourly_net","label":"Hourly"},{"key":"monthly_net","label":"730 hours"},
+                {"key":"rate_as_of","label":"Imported","format":"ago"}],
+              "empty":"No matching rates. Ask an operator to import the regional price list.",
+              "row_actions":[],"actions":[{"operation":"infra.public_offers","label":"Search prices","form":true}]
+            }}]
+          },
           {
             "id": "cloud",
             "label": "Cloud catalog",
@@ -585,7 +615,7 @@
             "id": "environments",
             "label": "Environments",
             "icon": "fa-layer-group",
-            "lead": "Plan a VPS fleet or a Kubespray cluster from the project catalog. Estimates use saved compute prices only. Unpriced resources, tax, network and extra storage are excluded. Saving creates no resources.",
+            "lead": "Plan a VPS fleet or a Kubespray cluster from the project catalog. Saved compute rates only. Public rates assume 730 h/month. Excludes unpriced resources, tax, storage and network.",
             "layout": [
               {
                 "type": "operation_table",
