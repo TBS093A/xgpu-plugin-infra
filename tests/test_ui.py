@@ -13,7 +13,7 @@ def test_ui_distribution_and_digest():
     manifest = load_manifest()
     assert manifest["ui"] == compile_ui()
     pages = manifest["ui"]["sections"][0]["pages"]
-    assert [page["id"] for page in pages] == ["overview", "create", "billing", "settings"]
+    assert [page["id"] for page in pages] == ["overview", "create", "gitops", "billing", "settings"]
     service = InfraInventoryService(SqliteInventoryStore(":memory:"), FakeCoreInventoryAdapter())
     with TestClient(create_app(service)) as client:
         response = client.post("/operations/execute", json={
