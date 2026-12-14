@@ -25,7 +25,7 @@ def test_project_override_and_moving_between_groups(monkeypatch):
 def test_group_write_needs_admin(monkeypatch):
     monkeypatch.setattr(group_profiles, "group", lambda _: group_profiles.Scope(2, 10, "A", False))
     with pytest.raises(HTTPException) as exc:
-        group_profiles.challenge(SimpleNamespace())
+        group_profiles.challenge(SimpleNamespace(), None)
     assert exc.value.status_code == 403
 
 
