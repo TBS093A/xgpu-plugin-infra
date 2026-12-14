@@ -19,7 +19,7 @@ from xgpu_infra.ports import (
 from xgpu_infra.quarantine import QuarantinePathError, resolve_quarantine_dir
 from xgpu_infra.service import InfraInventoryService
 
-SECRET = "p0-delegation-secret"
+SHARED = "p0-test"  # delegation key shared with the token minter (test value)
 ALL_SCOPES = ["infra:read", "infra:import", "infra:destroy", "infra:scan"]
 SHA = "b" * 40
 
@@ -29,7 +29,7 @@ def _service() -> InfraInventoryService:
 
 
 def _auth(project_id: int | None) -> dict[str, str]:
-    token = _mint_core_delegation_token(secret=SECRET, audience="xgpu-infra", scopes=ALL_SCOPES, project_id=project_id)
+    token = _mint_core_delegation_token(secret=SHARED, audience="xgpu-infra", scopes=ALL_SCOPES, project_id=project_id)
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -52,7 +52,7 @@ def seeded():
             owner_project_id=project,
             management_mode=ManagementMode.MANAGED,
         )
-    return TestClient(create_app(svc, delegation_secret=SECRET))
+    return TestClient(create_app(svc, delegation_secret=SHARED))
 
 
 def test_list_machines_is_scoped_to_the_token_project_without_project_in_input(seeded):
@@ -97,7 +97,7 @@ def test_quarantine_dir_cannot_leave_the_root(tmp_path: Path, requested: str):
 
 
 def test_scan_operation_refuses_paths_outside_the_root_and_without_a_root(tmp_path: Path, monkeypatch):
-    client = TestClient(create_app(_service(), delegation_secret=SECRET))
+    client = TestClient(create_app(_service(), delegation_secret=SHARED))
     inp = {"repo_url": "https://example.test/r", "commit_sha": SHA, "quarantine_dir": "/etc"}
 
     monkeypatch.delenv("XGPU_INFRA_QUARANTINE_ROOT", raising=False)
@@ -134,7 +134,7 @@ def test_core_adapter_is_never_a_silent_fake(monkeypatch):
 
 def test_import_without_core_fails_with_503_instead_of_pretending(monkeypatch):
     svc = InfraInventoryService(store=SqliteInventoryStore(":memory:"), core=DisabledCoreInventoryAdapter())
-    client = TestClient(create_app(svc, delegation_secret=SECRET))
+    client = TestClient(create_app(svc, delegation_secret=SHARED))
     assert client.get("/health").json()["core_sync"] == "disabled"
     r = _execute(client, "infra.import_host", {"external_uid": "h", "name": "h", "site": "lab"}, 1)
     assert r.status_code == 503 and "XGPU_CORE_URL" in r.text
