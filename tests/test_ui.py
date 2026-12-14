@@ -23,3 +23,26 @@ def test_ui_distribution_and_digest():
         })
     digest = hashlib.sha256(response.json()["output"]["script"].encode()).digest()
     assert base64.b64encode(digest).decode() == node["props"]["frame"]["sha256"]
+
+
+def test_project_catalog_frame_uses_only_declared_actions():
+    manifest = load_manifest()
+    page = next(p for p in manifest["ui"]["sections"][0]["pages"] if p["id"] == "cloud")
+    node = page["layout"][0]
+    props = node["props"]
+    assert props["frame"]["version"] == 2
+    assert props["operations"] == ["infra.list_profiles"]
+    writes = {entry["operation"] for entry in props["actions"]}
+    assert writes == {"infra.refresh_catalog", "infra.disconnect_profile"}
+    operations = {op["name"]: op for op in manifest["operations"]}
+    for name in writes:
+        op = operations[name]
+        assert op["mode"] == "sync" and op["mutating"] and op["idempotent"]
+        assert not op.get("approval_required") and not op.get("admission_required")
+    service = InfraInventoryService(SqliteInventoryStore(":memory:"), FakeCoreInventoryAdapter())
+    with TestClient(create_app(service)) as client:
+        response = client.post("/operations/execute", json={
+            "operation_id": "cloud-ui", "operation_name": props["operation"], "input": {},
+        })
+    digest = hashlib.sha256(response.json()["output"]["script"].encode()).digest()
+    assert base64.b64encode(digest).decode() == props["frame"]["sha256"]

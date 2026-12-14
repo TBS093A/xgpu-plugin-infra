@@ -43,6 +43,8 @@ from xgpu_infra.service import InfraInventoryService, ObserveOnlyProtectionError
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "plugin.manifest.json"
 
 
+UI_SCRIPTS = {"infra.prices_ui": "prices.js", "infra.cloud_ui": "cloud.js"}
+
 CLOUD_OPERATIONS = {
     "infra.compare_offers": lambda c, pid, data: c.compare(pid, data),
     "infra.provider_regions": lambda c, pid, data: c.account_info(pid, data, False),
@@ -232,8 +234,8 @@ def create_app(
             request.state.infra_project = pid
             request.state.infra_id = body.operation_id
         try:
-            if op == "infra.prices_ui":
-                script = (MANIFEST_PATH.parent / "ui" / "prices.js").read_text(encoding="utf-8")
+            if op in UI_SCRIPTS:
+                script = (MANIFEST_PATH.parent / "ui" / UI_SCRIPTS[op]).read_text(encoding="utf-8")
                 return {"status": "SUCCEEDED", "progress": 1.0, "output": {"script": script}}
             if op == "infra.public_offers":
                 try:

@@ -107,4 +107,4 @@ Use infra.compare_offers, infra.provider_regions and infra.account_limits with a
 
 ## Dashboard
 
-Edit the [plugin-owned UI sources](ui/README.md) and regenerate the installation manifest with `python ui/build.py`. The public comparison view uses an isolated frame. The remaining pages use the declarative renderer.
+Edit the [plugin-owned UI sources](ui/README.md) and regenerate the installation manifest with `python ui/build.py`. The public comparison view and cloud connection controls use isolated frames. The remaining widgets use the declarative renderer.

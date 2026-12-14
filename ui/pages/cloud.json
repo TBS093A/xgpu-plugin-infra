@@ -5,58 +5,82 @@
   "lead": "Compare saved offers by currency. Available means confirmed at last refresh. Listed and Unknown do not guarantee capacity. RAM filters use GiB.",
   "layout": [
     {
-      "type": "operation_table",
+      "type": "stack",
       "props": {
-        "title": "Project cloud connections",
-        "operation": "infra.list_profiles",
-        "input": {
-          "project_id": "{{project_id}}"
-        },
-        "items": "items",
-        "row_key": "profile",
-        "columns": [
+        "operation": "infra.cloud_ui",
+        "operations": [
+          "infra.list_profiles"
+        ],
+        "actions": [
           {
-            "key": "profile"
+            "operation": "infra.refresh_catalog"
           },
           {
-            "key": "provider",
-            "format": "badge"
-          },
-          {
-            "key": "location"
-          },
-          {
-            "key": "status"
-          },
-          {
-            "key": "type_count",
-            "label": "Types"
-          },
-          {
-            "key": "refreshed_at",
-            "label": "Last refresh",
-            "format": "ago"
+            "operation": "infra.disconnect_profile"
           }
         ],
-        "empty": "No profiles configured. Ask an operator to mount the project cloud profiles file.",
-        "row_actions": [
-          {
-            "operation": "infra.refresh_catalog",
-            "label": "Connect / refresh",
+        "frame": {
+          "version": 2,
+          "height": 348,
+          "title": "Project cloud connections"
+        }
+      },
+      "children": [
+        {
+          "type": "operation_table",
+          "props": {
+            "title": "Project cloud connections",
+            "operation": "infra.list_profiles",
             "input": {
-              "profile": "{{row.profile}}"
-            }
-          },
-          {
-            "operation": "infra.disconnect_profile",
-            "label": "Clear catalog",
-            "input": {
-              "profile": "{{row.profile}}"
-            }
+              "project_id": "{{project_id}}"
+            },
+            "items": "items",
+            "row_key": "profile",
+            "columns": [
+              {
+                "key": "profile"
+              },
+              {
+                "key": "provider",
+                "format": "badge"
+              },
+              {
+                "key": "location"
+              },
+              {
+                "key": "status"
+              },
+              {
+                "key": "type_count",
+                "label": "Types"
+              },
+              {
+                "key": "refreshed_at",
+                "label": "Last refresh",
+                "format": "ago"
+              }
+            ],
+            "empty": "No connections yet. Add a profile in Cloud settings.",
+            "row_actions": [
+              {
+                "operation": "infra.refresh_catalog",
+                "label": "Connect / refresh",
+                "input": {
+                  "profile": "{{row.profile}}"
+                }
+              },
+              {
+                "operation": "infra.disconnect_profile",
+                "label": "Clear catalog",
+                "input": {
+                  "profile": "{{row.profile}}"
+                }
+              }
+            ],
+            "actions": []
           }
-        ],
-        "actions": []
-      }
+        }
+      ]
     },
     {
       "type": "operation_table",
