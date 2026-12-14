@@ -29,7 +29,7 @@ from fastapi import HTTPException, Request
 from psycopg.rows import dict_row
 from pydantic import ValidationError
 
-from xgpu_infra import provisioned, runner_settings, templates
+from xgpu_infra import enrollment, provisioned, runner_settings, templates
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.kubespray import PreflightError
@@ -72,8 +72,8 @@ CREATE TABLE environment_keys (
 OPS = {"infra.tf_plan", "infra.tf_approve", "infra.tf_runs", "infra.tf_run_log"}
 INTENTS = ("plan", "destroy", "drift", "configure")
 RUNNING = ("PLANNING", "APPLYING", "CONFIGURING")
-PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "APPLY", "OUTPUTS", "ANSIBLE", "KUBESPRAY", "DONE")
-HOST_PHASES = ("OUTPUTS", "ANSIBLE", "KUBESPRAY")
+PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "APPLY", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY", "DONE")
+HOST_PHASES = ("OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY")
 _LOG_SECRETS = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*|((?i:token|password|secret|authorization)\s*[=:]\s*)\S+"
 )
@@ -108,6 +108,10 @@ def template_policy(store, db, row, definition):
         "stages": list(template.stages),
         "ssh_user": template.ssh_user,
     }
+    if enrollment.required(definition) and row.get("intent") not in ("destroy", "drift"):
+        policy["agent"] = enrollment.endpoints(db, row["project_id"])
+        if row["intent"] == "configure":
+            enrollment.require_route(policy)
     if "kubespray" in template.stages:
         known = templates.kubespray_versions()
         policy["kubespray"] = {
@@ -206,6 +210,7 @@ def operation(store, op, pid, data):
         if op == "infra.tf_runs":
             rows = db.execute(
                 """SELECT id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
+                coalesce(pinned::jsonb->'agent'->>'tower'='',false) AS needs_route,
                 CASE WHEN status='REVIEW' AND expires<=now() THEN 'EXPIRED' ELSE status END AS status
                 FROM tf_runs WHERE project_id=%s ORDER BY created DESC LIMIT 100""",
                 (pid,),
@@ -216,6 +221,9 @@ def operation(store, op, pid, data):
         if op == "infra.tf_plan":
             result = queue_run(store, db, pid, data)
         elif op == "infra.tf_approve":
+            target = db.execute("SELECT pinned FROM tf_runs WHERE project_id=%s AND id=%s", (pid, UUID(data["id"]))).fetchone()
+            if target and target["pinned"]:
+                enrollment.require_route(json.loads(target["pinned"]))
             result = db.execute(
                 """UPDATE tf_runs r SET status='APPROVED',updated=now(),events=events||' > APPROVED'
                 FROM environments e WHERE e.project_id=r.project_id AND e.name=r.environment AND e.revision=r.revision
@@ -426,6 +434,8 @@ def outputs(svc, data):
         if row["status"] == "APPLYING":
             transition(db, row, "CONFIGURING", "CONFIGURING")
         return {
+            "agent": pinned.get("agent"),
+            "gpu_expected": any(p["type"].get("gpu_count") for p in definition["pools"]),
             "stages": pinned["stages"],
             "ssh_user": pinned["ssh_user"],
             "kubespray": pinned.get("kubespray"),
@@ -458,7 +468,13 @@ def finish(store, backend, data, svc=None):
             transition(db, row, failed, phase + "_FAILED")
             return {}
         if status == "CONFIGURING":
-            if svc is not None and row["hosts"]:
+            policy = json.loads(row["pinned"] or "{}")
+            if policy.get("agent"):
+                if not data.get("registered"):
+                    raise HTTPException(409, "Agent registration not confirmed")
+                enrollment.acknowledge(db, row)
+                note(db, row["id"], "AGENT", ["All VPS agents registered with Tower"])
+            elif svc is not None and row["hosts"]:
                 try:
                     count = svc.publish_configured(row["project_id"], row["environment"], json.loads(row["hosts"]))
                 except (RuntimeError, ValueError, PermissionError, KeyError):
@@ -513,6 +529,15 @@ def install(app, svc):
             raise HTTPException(403)
         if action == "claim":
             return claim(store, backend)
+        if action == "enroll":
+            with store.state_connection() as db:
+                db.row_factory = dict_row
+                row = _running(db, data, ("CONFIGURING",))
+                policy = json.loads(row["pinned"] or "{}")
+                if not policy.get("agent") or not row["hosts"] or enrollment.endpoints(db,row["project_id"]) != policy["agent"]:
+                    raise HTTPException(409, "Enrollment unavailable or settings changed")
+                enrollment.require_route(policy)
+                return enrollment.deliver(svc, backend.objects.cipher, row)
         if action == "finish":
             return finish(store, backend, data, svc)
         if action == "outputs":

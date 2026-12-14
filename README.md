@@ -249,3 +249,20 @@ Use the dashboard host with hierarchical frame support. The four pages replace t
 - Settings loads stable Kubespray releases from GitHub with a 15 minute cache and bundled fallback. Selecting a release does not upgrade existing clusters. Saved credentials remain sealed by the dashboard and are never passed to the frame.
 
 Migration 10 adds cloud_charges to the plugin schema. Back up the schema before deployment. Earlier images refuse a newer schema.
+
+### Training VPS enrollment
+
+Template VPS environments allocated to Core can be planned locally. Before approval, the Infra
+operator must allow the routed HTTPS API base in `XGPU_AGENT_TOWER_URLS` (comma-separated, Infra
+service in compose.runner.yml). Optionally allow OTLP HTTP gateways in `XGPU_AGENT_OTLP_URLS`.
+Choose the exact approved URLs in project Settings and generate a new plan. Empty lists disable
+delivery. The VPS checks Tower connectivity during bootstrap, after Terraform creates the host.
+A valid URL alone cannot guarantee network connectivity or prevent charges after approval.
+
+The runner builds the agent from templates/agent.commit for amd64 and arm64. Bootstrap installs
+Docker and prepares NVIDIA hosts (automatic driver installation on Ubuntu only). Enrollment uses
+the existing Core import API. The runner stages credentials on tmpfs and installs a root-only
+environment file. Infra retains an encrypted retry copy until registration is confirmed and
+allows retries for 24 hours. Use Configure to retry. If the first import response was lost or
+the retry window expired and the host has no credentials, recover the token in Tower. Existing
+agents reuse their credentials. This flow excludes repository stacks and Kubernetes.

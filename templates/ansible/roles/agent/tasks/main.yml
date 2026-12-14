@@ -1,0 +1,81 @@
+- name: Ensure the primary service group exists
+  ansible.builtin.group:
+    name: xgpu-agent
+    system: true
+
+- name: Create the service account
+  ansible.builtin.user:
+    name: xgpu-agent
+    system: true
+    home: /var/lib/xgpu-agent
+    create_home: false
+    shell: /usr/sbin/nologin
+    group: xgpu-agent
+    groups: docker
+    append: true
+
+- name: Create agent directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /opt/xgpu-agent/bin
+    - /etc/xgpu-agent
+
+- name: Deliver the one-time agent configuration
+  ansible.builtin.copy:
+    src: "{{ xgpu_delivery_dir }}/{{ inventory_hostname }}.env"
+    dest: /etc/xgpu-agent/agent.env
+    owner: root
+    group: root
+    mode: '0600'
+  when: xgpu_deliver | bool
+  no_log: true
+  diff: false
+  register: credentials
+
+- name: Keep existing credentials on reconfiguration
+  ansible.builtin.stat:
+    path: /etc/xgpu-agent/agent.env
+  register: existing_env
+
+- name: Stop if the host needs manual token recovery
+  ansible.builtin.assert:
+    that: existing_env.stat.exists
+    fail_msg: Missing enrollment credential. Recover this server in Tower before retrying.
+
+- name: Deploy pinned binary and service unit
+  ansible.builtin.copy:
+    src: "/usr/local/share/xgpu/{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: "agent-{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}", dest: /opt/xgpu-agent/bin/xgpu-agent, mode: '0755' }
+    - { src: xgpu-agent.service, dest: /etc/systemd/system/xgpu-agent.service, mode: '0644' }
+  register: agent_files
+
+- name: Start the agent without interrupting an unchanged service
+  ansible.builtin.systemd_service:
+    name: xgpu-agent
+    daemon_reload: "{{ agent_files.changed }}"
+    enabled: true
+    state: "{{ 'restarted' if agent_files.changed or credentials.changed else 'started' }}"
+
+- name: Confirm registration of this server in the current service invocation
+  ansible.builtin.shell: |
+    set -o pipefail
+    invocation=$(systemctl show -p InvocationID --value xgpu-agent)
+    test -n "$invocation" && systemctl is-active --quiet xgpu-agent &&
+      journalctl "_SYSTEMD_INVOCATION_ID=$invocation" -o cat --no-pager |
+      grep -E 'msg=registered server={{ xgpu_server_id | int }}( |$)' >/dev/null
+  args:
+    executable: /bin/bash
+  register: enrollment
+  changed_when: false
+  until: enrollment.rc == 0
+  retries: 30
+  delay: 4
+  no_log: true

@@ -19,7 +19,15 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from xgpu_infra import charges, runner_settings, runs, templates, tfstate, workspace
+from xgpu_infra import (
+    charges,
+    enrollment,
+    runner_settings,
+    runs,
+    templates,
+    tfstate,
+    workspace,
+)
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
     TargetKind,
@@ -307,6 +315,11 @@ class ChargeInput(_Input):
     month: str = Field(pattern=r"^\d{4}-\d{2}$")
 
 
+class EndpointInput(_Input):
+    tower: str = Field(max_length=256)
+    collector: str = Field(default="", max_length=256)
+
+
 class SettingsInput(_Input):
     kubespray_version: str = Field(min_length=1, max_length=32)
 
@@ -318,7 +331,7 @@ def _runner_settings(save: bool) -> Callable[[CallContext, Any], Any]:
         with ctx.svc.store.state_connection() as db:
             if save:
                 return runner_settings.save(db, ctx.project_id, inp.model_dump())
-            return runner_settings.describe(db, ctx.project_id)
+            return {**runner_settings.describe(db, ctx.project_id), **enrollment.endpoints(db, ctx.project_id)}
 
     return run
 
@@ -391,6 +404,7 @@ OPERATIONS: dict[str, Handler] = {
     **{op: Handler(RawInput, _tf_run(op), (), Policy.SIGNED_PROJECT) for op in sorted(runs.OPS)},
     # provisioning templates and the runner's settings
     "infra.list_templates": Handler(TemplatesInput, _templates),
+    "infra.set_endpoints": Handler(EndpointInput, enrollment.save, (), Policy.SIGNED_PROJECT),
     "infra.get_runner_settings": Handler(NoInput, _runner_settings(False), (), _P),
     "infra.save_runner_settings": Handler(SettingsInput, _runner_settings(True), (), Policy.SIGNED_PROJECT),
     # plugin-owned views

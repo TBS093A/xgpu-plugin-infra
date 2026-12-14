@@ -1,23 +1,125 @@
-# Verifies the GPU runtime of hosts that have an NVIDIA device. Installing drivers and the
-# container toolkit is the next step of this role; a host whose GPU does not answer fails here,
-# with the reason, instead of being handed to a scheduler.
-
-- name: NVIDIA devices on the PCI bus
-  ansible.builtin.shell: set -o pipefail && lspci | grep -i nvidia
-  args:
-    executable: /bin/bash
-  register: xgpu_nvidia_pci
+- name: Detect NVIDIA display and compute devices
+  ansible.builtin.command: lspci -Dn
+  register: pci
   changed_when: false
-  failed_when: false
 
-- name: NVIDIA driver answers
-  when: xgpu_nvidia_pci.rc == 0
-  ansible.builtin.command: nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-  register: xgpu_nvidia_smi
-  changed_when: false
-  failed_when: xgpu_nvidia_require_driver and xgpu_nvidia_smi.rc != 0
+- name: Determine GPU requirements
+  ansible.builtin.set_fact:
+    nvidia_present: "{{ pci.stdout is search(' (0300|0302|0380): 10de:') }}"
 
-- name: GPUs of the host
-  when: xgpu_nvidia_pci.rc == 0
-  ansible.builtin.debug:
-    msg: "{{ xgpu_nvidia_smi.stdout_lines | default(['NVIDIA device present, driver not installed']) }}"
+- name: Prepare the training VPS
+  when: xgpu_training | bool
+  block:
+    - name: Detect a previously enrolled host
+      ansible.builtin.stat:
+        path: /etc/xgpu-agent/agent.env
+      register: prior_agent
+
+    - ansible.builtin.set_fact:
+        xgpu_registered: "{{ prior_agent.stat.exists }}"
+
+    - name: Require promised hardware and supported CPU architecture
+      ansible.builtin.assert:
+        that:
+          - not (xgpu_gpu_expected | bool) or nvidia_present
+          - ansible_architecture in ['x86_64', 'aarch64']
+
+    - name: Verify the configured Tower route before installing
+      ansible.builtin.uri:
+        url: "{{ xgpu_tower }}/health/live"
+        follow_redirects: none
+        timeout: 12
+
+    - name: Check existing Docker installation
+      ansible.builtin.stat:
+        path: /usr/bin/docker
+      register: docker_cli
+
+    - name: Install Docker Engine on clean hosts
+      ansible.builtin.apt:
+        name: docker.io
+        state: present
+      when: not docker_cli.stat.exists
+
+    - name: Enable the container runtime
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: started
+
+- name: Install and verify GPU runtime on training hosts
+  when: nvidia_present and xgpu_training | bool
+  block:
+    - name: Probe an existing driver
+      ansible.builtin.command: nvidia-smi -L
+      register: driver
+      changed_when: false
+      failed_when: false
+
+    - name: Install the Ubuntu compute driver on first bootstrap
+      when: driver.rc != 0
+      block:
+        - name: Require Ubuntu or an image with working drivers
+          ansible.builtin.assert:
+            that:
+              - ansible_distribution == 'Ubuntu'
+              - not xgpu_registered | bool
+            fail_msg: Driver installation and reboot require a new Ubuntu host. Drain existing hosts before driver repair.
+
+        - name: Install Ubuntu driver detection and kernel headers
+          ansible.builtin.apt:
+            name:
+              - ubuntu-drivers-common
+              - "linux-headers-{{ ansible_kernel }}"
+
+        - name: Install the recommended compute driver
+          ansible.builtin.command: ubuntu-drivers install --gpgpu
+          changed_when: true
+
+        - name: Boot the installed driver
+          ansible.builtin.reboot:
+            reboot_timeout: 900
+
+    - name: Verify driver
+      ansible.builtin.command: nvidia-smi -L
+      changed_when: false
+
+    - name: Install NVIDIA repository signing key
+      ansible.builtin.get_url:
+        url: https://nvidia.github.io/libnvidia-container/gpgkey
+        dest: /usr/share/keyrings/nvidia-container-toolkit.asc
+        mode: '0644'
+
+    - name: Configure the stable NVIDIA repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/xgpu-nvidia.list
+        content: "deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit.asc] https://nvidia.github.io/libnvidia-container/stable/deb/{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }} /\n"
+        mode: '0644'
+      register: toolkit_repo
+
+    - name: Install NVIDIA Container Toolkit
+      ansible.builtin.apt:
+        name: nvidia-container-toolkit
+        update_cache: "{{ toolkit_repo.changed }}"
+        state: present
+
+    - name: Inspect Docker runtimes
+      ansible.builtin.command: docker info
+      register: runtime_info
+      changed_when: false
+
+    - name: Configure Docker on a new training host
+      when: "'nvidia' not in runtime_info.stdout"
+      block:
+        - ansible.builtin.assert:
+            that: not xgpu_registered | bool
+            fail_msg: Drain the existing node before changing its Docker runtime.
+        - ansible.builtin.command: nvidia-ctk runtime configure --runtime=docker
+          changed_when: true
+        - ansible.builtin.systemd_service:
+            name: docker
+            state: restarted
+
+    - name: Check GPU access through the NVIDIA container CLI
+      ansible.builtin.command: nvidia-container-cli info
+      changed_when: false

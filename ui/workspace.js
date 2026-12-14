@@ -622,13 +622,15 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     header(run.environment + ' · ' + run.intent, btn('back', 'Overview') + btn('poll', 'Refresh'));
     const active = ['QUEUED', 'PLANNING', 'APPROVED', 'APPLYING', 'CONFIGURING'].includes(data.status);
     const approve =
-      run.status === 'REVIEW'
-        ? btn(
-            'approve',
-            run.intent === 'destroy' ? 'Approve deletion' : 'Approve & apply',
-            run.intent === 'destroy' ? 'danger' : 'primary',
-          )
-        : '';
+      run.needs_route && run.status === 'REVIEW'
+        ? '<small>Plan only. Set a reachable Tower URL in Settings and generate a new plan before provisioning.</small>'
+        : run.status === 'REVIEW'
+          ? btn(
+              'approve',
+              run.intent === 'destroy' ? 'Approve deletion' : 'Approve & apply',
+              run.intent === 'destroy' ? 'danger' : 'primary',
+            )
+          : '';
     show(
       '<section><header>' +
         tag(run.status) +
@@ -678,7 +680,26 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               '</article>',
           )
           .join('') || '<article>Use the encrypted form below to connect your first cloud account.</article>') +
-        '</div><section><header>' +
+        '</div><section><h3>Training VPS · agent enrollment</h3><div class="grid">' +
+        input(
+          'towerUrl',
+          'Tower HTTPS API base',
+          settings.tower || '',
+          'type="url" placeholder="https://tower.example.com/api"',
+        ) +
+        input(
+          'otelUrl',
+          'OTLP HTTP gateway · optional',
+          settings.collector || '',
+          'type="url" placeholder="https://otel.example.com"',
+        ) +
+        '</div><footer><small>' +
+        (settings.tower
+          ? 'Use a trusted address reachable from the VPS.'
+          : 'Local only · plans available, training VPS apply blocked.') +
+        '</small>' +
+        btn('endpoints', 'Save endpoints', 'primary') +
+        '</footer></section><section><header>' +
         pick(
           'release',
           'Kubespray · project default',
@@ -945,7 +966,11 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       version =
         draft.kind === 'kubespray'
           ? 'Kubespray ' + (await read('get_runner_settings')).kubespray_version + '.'
-          : '';
+          : draft.consumer === 'core' && !source.repo
+            ? (await read('get_runner_settings')).tower
+              ? 'Agent registration follows bootstrap.'
+              : 'Local only. Configure the Tower route before apply.'
+            : '';
       step = 2;
       renderWizard();
     },
@@ -965,6 +990,15 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     connect: async (profile) => {
       await write('refresh_catalog', { profile });
       await settings();
+    },
+    endpoints: async () => {
+      const tower = el('towerUrl').value.trim(),
+        collector = el('otelUrl').value.trim();
+      if ([tower, collector].some((url) => url && !url.startsWith('https://')))
+        throw Error('Use HTTPS base URLs, or leave empty for local-only planning.');
+      await write('set_endpoints', { tower, collector });
+      await settings();
+      status('Saved. Generate a new plan to use the updated routes.');
     },
     saveVersion: async () => {
       await write('save_runner_settings', { kubespray_version: el('release').value });

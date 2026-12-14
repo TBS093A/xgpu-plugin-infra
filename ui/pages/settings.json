@@ -25,6 +25,9 @@
           },
           {
             "operation": "infra.save_runner_settings"
+          },
+          {
+            "operation": "infra.set_endpoints"
           }
         ],
         "input": {
@@ -32,7 +35,7 @@
         },
         "frame": {
           "title": "Settings",
-          "height": 390,
+          "height": 625,
           "version": 2
         }
       },

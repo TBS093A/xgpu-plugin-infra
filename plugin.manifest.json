@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1500,6 +1500,36 @@
       "output_schema": {
         "type": "object"
       }
+    },
+    {
+      "name": "infra.set_endpoints",
+      "summary": "Set trusted Tower API and optional telemetry URLs for new training VPS agents",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tower": {
+            "type": "string",
+            "title": "Tower API"
+          },
+          "collector": {
+            "type": "string",
+            "title": "OTLP HTTP gateway"
+          }
+        },
+        "required": [
+          "tower",
+          "collector"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      }
     }
   ],
   "ui": {
@@ -1560,7 +1590,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "n4ZfBgiKMig3xWK9Fx8MFIF8ymBdKhqnbpcpGNnWN1k="
+                    "sha256": "QbPQHm9zHOJ8hrtiBmu6OrCCw8r6gaykq0hTRM1QEJw="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1613,7 +1643,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "n4ZfBgiKMig3xWK9Fx8MFIF8ymBdKhqnbpcpGNnWN1k="
+                    "sha256": "QbPQHm9zHOJ8hrtiBmu6OrCCw8r6gaykq0hTRM1QEJw="
                   }
                 },
                 "children": []
@@ -1654,7 +1684,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "n4ZfBgiKMig3xWK9Fx8MFIF8ymBdKhqnbpcpGNnWN1k="
+                    "sha256": "QbPQHm9zHOJ8hrtiBmu6OrCCw8r6gaykq0hTRM1QEJw="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -1689,6 +1719,9 @@
                     },
                     {
                       "operation": "infra.save_runner_settings"
+                    },
+                    {
+                      "operation": "infra.set_endpoints"
                     }
                   ],
                   "input": {
@@ -1696,9 +1729,9 @@
                   },
                   "frame": {
                     "title": "Settings",
-                    "height": 390,
+                    "height": 625,
                     "version": 2,
-                    "sha256": "n4ZfBgiKMig3xWK9Fx8MFIF8ymBdKhqnbpcpGNnWN1k="
+                    "sha256": "QbPQHm9zHOJ8hrtiBmu6OrCCw8r6gaykq0hTRM1QEJw="
                   }
                 },
                 "children": []

@@ -1,3 +1,14 @@
+FROM golang@sha256:699337d620559a59b4a2bb298ad59611e535d2ee755a34cf2d2a98f37578dc80 AS agent
+WORKDIR /src
+COPY templates/agent.commit /agent.commit
+RUN set -eu; rev="$(cat /agent.commit)"; git init -q; \
+    git fetch --depth=1 https://github.com/TBS093A/xgpu-agent.git "$rev"; \
+    git checkout -q --detach FETCH_HEAD; test "$(git rev-parse HEAD)" = "$rev"; \
+    mkdir /dist; cp deploy/xgpu-agent.service /dist/; cd agent; \
+    for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+    -ldflags "-s -w -X main.version=$rev" -o "/dist/agent-$arch" ./cmd/xgpu-agent; done
+FROM --platform=linux/amd64 otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0 AS collector
+FROM --platform=linux/arm64 otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0 AS collector_arm
 FROM hashicorp/terraform@sha256:6bbb82d575aa7bd4f0a2c6e3a0838ab9590426c08a71d7a2783643f01004d356 AS terraform
 FROM python:3.12-slim-trixie
 # git: Git sources and Kubespray releases; openssh-client: Ansible; util-linux: setpriv (Landlock)
@@ -6,6 +17,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
     && pip install --no-cache-dir 'httpx>=0.27,<1' 'ansible-core>=2.17,<2.18' \
     && groupadd --gid 10001 xgpu && useradd --uid 20002 --gid 10001 --home-dir /work --no-create-home \
        --shell /usr/sbin/nologin runner
+COPY --from=agent /dist/ /usr/local/share/xgpu/
+COPY --from=collector /otelcol-contrib /usr/local/share/xgpu/otelcol-amd64
+COPY --from=collector_arm /otelcol-contrib /usr/local/share/xgpu/otelcol-arm64
 COPY --from=terraform /bin/terraform /usr/local/bin/terraform
 # the same bundle the plugin plans with: the runner refuses a job pinned to another digest
 COPY templates /opt/xgpu/templates

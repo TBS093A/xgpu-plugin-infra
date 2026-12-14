@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import psycopg
 
 from xgpu_infra.domain import AllocationConflict
+from xgpu_infra.enrollment import DDL as ENROLLMENT_DDL
 from xgpu_infra.environments import CLOUD_DDL, RATE_DDL
 from xgpu_infra.runner_settings import DDL as SETTINGS_DDL
 from xgpu_infra.runs import DDL as RUN_DDL
@@ -52,6 +53,7 @@ _MIGRATIONS = (
     TEMPLATE_DDL,
     SETTINGS_DDL,
     WORKSPACE_DDL,
+    ENROLLMENT_DDL,
 )
 
 

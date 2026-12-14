@@ -286,6 +286,10 @@ class Job:
         key.write_text(self.job["ssh_private_key"])
         key.chmod(0o600)
         inventory = ROOT / "inventory.json"
+        variables = plan["inventory"]["all"]["vars"]
+        if plan.get("agent"):
+            variables.update(xgpu_training=True, xgpu_tower=plan["agent"]["tower"],
+                             xgpu_gpu_expected=plan["gpu_expected"])
         inventory.write_text(json.dumps(plan["inventory"]))
         ansible = {
             "ANSIBLE_PRIVATE_KEY_FILE": str(key),
@@ -307,6 +311,44 @@ class Job:
             )
         if "kubespray" in plan["stages"]:
             self.kubespray(plan["kubespray"], inventory, ansible)
+
+        if plan.get("agent"):
+            self.phase("AGENT")
+            self.enroll(rpc, plan, inventory, ansible)
+
+    def enroll(self, rpc, plan, inventory, ansible):
+        # Credentials stay out of inventory, process arguments, log streams and the finish payload.
+        from tempfile import TemporaryDirectory
+
+        nodes = rpc("enroll", self.lease())
+        hosts = plan["inventory"]["all"]["hosts"]
+        if not nodes or set(nodes) != set(hosts):
+            raise ValueError("Unexpected enrollment response")
+        tokens = [node["token"] for node in nodes.values() if node["token"]]
+        previous = self.log.redact
+        mask = redactor(tokens + [base64.b64encode(t.encode()).decode() for t in tokens])
+        self.log.redact = lambda line: previous(mask(line))
+        with TemporaryDirectory(dir=ROOT) as temp:
+            folder = Path(temp)
+            for name, info in nodes.items():
+                token = info["token"]
+                if token:
+                    (folder / f"{name}.env").write_text(
+                        f"XGPU_BACKEND_URL={plan['agent']['tower']}\nXGPU_SERVER_TOKEN={token}\n"
+                        "XGPU_RUNNER=docker\nXGPU_GPUS=auto\n"
+                        "XGPU_CAPABILITIES=batch-inference,image-generation,lora-finetune,inference-server\n"
+                    )
+                if info["collector"]:
+                    (folder / f"{name}.json").write_text(json.dumps(info["collector"]))
+                hosts[name].update(xgpu_server_id=info["server_id"], xgpu_deliver=bool(token),
+                                   xgpu_otel_enabled=bool(info["collector"]), xgpu_delivery_dir=str(folder))
+            inventory.write_text(json.dumps(plan["inventory"]))
+            self.stream(
+                "ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "enroll.yml"),
+                extra={**ansible, "ANSIBLE_ROLES_PATH": str(TEMPLATES / "ansible" / "roles")},
+                timeout=TIMEOUTS["ansible"],
+            )
+        self.result["registered"] = True
 
     def kubespray(self, release, inventory, ansible):
         """Kubespray at the pinned tag, in its own virtualenv (it pins its own Ansible)."""
