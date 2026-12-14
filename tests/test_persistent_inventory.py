@@ -1,4 +1,3 @@
-import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
@@ -10,23 +9,6 @@ from xgpu_infra.app import create_app
 from xgpu_infra.domain import AllocationConflict, Consumer
 from xgpu_infra.ports import FakeCoreInventoryAdapter, SqliteInventoryStore
 from xgpu_infra.service import InfraInventoryService
-
-
-@pytest.fixture(params=["sqlite", "postgres"])
-def store_factory(tmp_path, request):
-    if request.param == "postgres":
-        dsn = os.getenv("TEST_INFRA_DSN")
-        if not dsn:
-            pytest.skip("Set TEST_INFRA_DSN to an isolated PostgreSQL test database")
-        from xgpu_infra.postgres import PostgresInventoryStore
-
-        def store():
-            return PostgresInventoryStore(dsn)
-    else:
-        def store():
-            return SqliteInventoryStore(tmp_path / "test.db")
-
-    return store
 
 
 def test_inventory_survives_restart_and_preserves_site(store_factory):

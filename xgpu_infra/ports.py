@@ -20,6 +20,7 @@ from xgpu_infra.domain import (
     ManagementMode,
     Site,
 )
+from xgpu_infra.environments import CLOUD_DDL, CatalogStore, SqlCatalogStore
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,7 @@ ALLOCATION_DDL = (
 )
 
 
-class InventoryStore(Protocol):
+class InventoryStore(CatalogStore, Protocol):
     def machine_lock(self, uid: str) -> AbstractContextManager: ...
     def set_consumer(self, machine: Machine, target: Consumer) -> None: ...
     def begin_sync(self, machine: Machine) -> None: ...
@@ -134,7 +135,7 @@ def _json(value: Any) -> Any:
     return json.loads(value) if isinstance(value, str) else value
 
 
-class SqlInventoryStore:
+class SqlInventoryStore(SqlCatalogStore):
     """Shared parameterized inventory queries. Identifiers are static."""
 
     def _execute(self, query: str, params: tuple = ()) -> list[tuple]:
@@ -363,6 +364,8 @@ class SqliteInventoryStore(SqlInventoryStore):
                 self._conn.execute("BEGIN")
                 for statement in ALLOCATION_DDL:
                     self._conn.execute(statement)
+        for statement in CLOUD_DDL:
+            self._conn.execute(statement)
         self._conn.commit()
 
     def _execute(self, query: str, params: tuple = ()) -> list[tuple]:
