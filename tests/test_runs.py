@@ -60,6 +60,7 @@ def test_approval_and_recovery(monkeypatch, tmp_path):
     cfg = tmp_path / "sources"
     cfg.write_text(json.dumps([spec]))
     monkeypatch.setenv("XGPU_TF_SOURCES", str(cfg))
+    monkeypatch.setenv("XGPU_TF_WORKER_KEY", str(tmp_path / "worker-key"))
     with store.state_connection() as db:
         db.execute("INSERT INTO environments VALUES (%s,'dev',1,'{}')", (pid,))
 

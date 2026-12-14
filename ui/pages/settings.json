@@ -2,7 +2,7 @@
   "id": "settings",
   "label": "Cloud settings",
   "icon": "fa-key",
-  "lead": "Store a verified connection for this project. Use a read-only credential. Enter revision 0 for a new profile or the current revision to rotate. Refresh the catalog after saving.",
+  "lead": "Store a verified, read-only connection per project (revision 0 for new, current to rotate), then refresh the catalog. Set the Kubespray release for clusters below.",
   "layout": [
     {
       "type": "operation_table",
@@ -167,6 +167,22 @@
             "error": "Could not verify or save. Check the region, credentials, permissions and current revision."
           }
         }
+      }
+    },
+    {
+      "type": "operation_form",
+      "props": {
+        "operation": "infra.get_runner_settings",
+        "title": "Runner settings",
+        "submit_label": "SHOW"
+      }
+    },
+    {
+      "type": "operation_form",
+      "props": {
+        "operation": "infra.save_runner_settings",
+        "title": "Kubespray release",
+        "submit_label": "SAVE"
       }
     }
   ]

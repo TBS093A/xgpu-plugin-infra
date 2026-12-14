@@ -1,10 +1,17 @@
-"""Consume one trusted job per container. No Docker socket or database access."""
+"""Consume one trusted job per container. No Docker socket or database access.
+
+A job builds one stack, from a reviewed Git source or from the templates shipped in this image, then
+(for an approved template apply, or a ``configure`` run) configures its hosts: the Ansible bootstrap,
+and Kubespray for clusters. Every command's output is redacted and streamed to the plugin, which
+also serves as the run's heartbeat. Self-contained: runs under ``python -I`` beside nothing but httpx.
+"""
 
 import base64
 import hashlib
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -12,7 +19,22 @@ import httpx
 
 API = "http://xgpu-plugin-infra:8000/internal/terraform/"
 ROOT = Path("/work")
+TEMPLATES = Path(os.getenv("XGPU_INFRA_TEMPLATES") or "/opt/xgpu/templates")
 LIMIT = 16 * 1024 * 1024
+TIMEOUTS = {"terraform": 1800, "ansible": 3600, "kubespray": 3 * 3600}
+_SKIP = {".terraform", "__pycache__", ".git"}
+
+
+def tree_digest(root):
+    """sha256 over the relative paths and contents of every file below ``root``, in a stable order."""
+    root = Path(root)
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file() and not _SKIP & set(p.relative_to(root).parts)):
+        if path.is_symlink():
+            raise ValueError("Unsafe template bundle")
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def preview(doc):
@@ -39,129 +61,290 @@ def preview(doc):
 def sandbox(cmd):
     # Fail closed on hosts without Landlock. Queue credentials live under /run.
     args = ["setpriv", "--no-new-privs", "--landlock-access", "fs:read-file"]
-    for path in ("/usr", "/etc", "/dev", "/work", "/sys"):
+    for path in ("/usr", "/etc", "/dev", "/work", "/sys", "/proc", str(TEMPLATES)):
         args.extend(["--landlock-rule", "path-beneath:read-file:" + path])
     return [*args, "--", *cmd]
 
 
-def execute(job, result):
-    env = {
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": "/work",
-        "TMPDIR": "/work",
-        "GIT_TERMINAL_PROMPT": "0",
-        "TF_IN_AUTOMATION": "1",
-        "TF_INPUT": "0",
-        "CHECKPOINT_DISABLE": "1",
-    }
-    cwd = ROOT
+def redactor(secrets):
+    """Replace every secret (and its base64 form) in a line; short values are never secrets here."""
+    values = sorted({s for s in secrets if s and len(s) >= 8}, key=len, reverse=True)
 
-    def run(*cmd, extra=None):
-        return subprocess.run(
+    def redact(line):
+        for value in values:
+            line = line.replace(value, "[REDACTED]")
+        return line
+
+    return redact
+
+
+class Log:
+    """Batches redacted output lines to the plugin; a silent stage still sends a heartbeat each minute."""
+
+    def __init__(self, send, redact):
+        self.send, self.redact = send, redact
+        self.lines, self.lock, self.stage = [], threading.Lock(), "CHECKOUT"
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def write(self, line):
+        with self.lock:
+            self.lines.append([self.stage, self.redact(line.rstrip("\n"))[:2000]])
+
+    def flush(self, heartbeat=False):
+        with self.lock:
+            batch, self.lines = self.lines[:200], self.lines[200:]
+        if batch or heartbeat:
+            try:
+                self.send(batch)
+            except httpx.HTTPError:
+                with self.lock:
+                    self.lines[:0] = batch[-1000:]
+
+    def _loop(self):
+        beat = time.monotonic()
+        while not self.stopped.wait(2):
+            due = time.monotonic() - beat > 60
+            self.flush(heartbeat=due)
+            beat = time.monotonic() if due else beat
+
+    def close(self):
+        self.stopped.set()
+        self.thread.join(5)
+        for _ in range(10):
+            if not self.lines:
+                break
+            self.flush()
+
+
+def inventory_contract(outputs):
+    """The stack's ``inventory`` and ``network`` outputs, as ``terraform output -json`` returns them."""
+    hosts = outputs.get("inventory", {}).get("value") or []
+    network = outputs.get("network", {}).get("value") or {}
+    return {"inventory": hosts, "network": network}
+
+
+class Job:
+    def __init__(self, job, result, log):
+        self.job, self.result, self.log = job, result, log
+        self.env = {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "HOME": "/work",
+            "TMPDIR": "/work",
+            "GIT_TERMINAL_PROMPT": "0",
+            "TF_IN_AUTOMATION": "1",
+            "TF_INPUT": "0",
+            "CHECKPOINT_DISABLE": "1",
+        }
+        self.cwd = ROOT
+
+    def phase(self, name):
+        self.result["phase"] = self.log.stage = name
+
+    def capture(self, *cmd, extra=None):
+        """Run a command whose stdout is data (never logged); stderr is logged."""
+        done = subprocess.run(
             sandbox(cmd),
-            cwd=cwd,
-            env={**env, **(extra or {})},
+            cwd=self.cwd,
+            env={**self.env, **(extra or {})},
             timeout=240,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        ).stdout
+            capture_output=True,
+            check=False,
+        )
+        for line in done.stderr.decode(errors="replace").splitlines():
+            self.log.write(line)
+        done.check_returncode()
+        return done.stdout
 
-    git = {
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "http.followRedirects",
-        "GIT_CONFIG_VALUE_0": "false",
-    }
-    if job["token"]:
-        token = base64.b64encode(("x-access-token:" + job["token"]).encode()).decode()
-        git.update(
-            GIT_CONFIG_COUNT="2",
-            GIT_CONFIG_KEY_1="http.extraHeader",
-            GIT_CONFIG_VALUE_1="Authorization: Basic " + token,
+    def stream(self, *cmd, extra=None, timeout=TIMEOUTS["terraform"], ok=(0,)):
+        """Run a command, streaming its merged output to the log; returns the exit code (one of ``ok``)."""
+        proc = subprocess.Popen(
+            sandbox(cmd),
+            cwd=self.cwd,
+            env={**self.env, **(extra or {})},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
         )
-    run("git", "init", "-q", "repo")
-    cwd = ROOT / "repo"
-    run(
-        "git",
-        "fetch",
-        "--depth=1",
-        "--no-tags",
-        job["repo"],
-        job["sha"] or "refs/heads/" + job["branch"],
-        extra=git,
-    )
-    run("git", "checkout", "-q", "--detach", "FETCH_HEAD")
-    sha = run("git", "rev-parse", "HEAD").decode().strip()
-    if job["sha"] and sha != job["sha"]:
-        raise ValueError("Commit changed")
-    if any(
-        p.is_symlink()
-        or p.name in (".terraform", "terraform.tfstate", "terraform.tfstate.backup")
-        for p in cwd.rglob("*")
-    ):
-        raise ValueError("Unsafe repo")
-    cwd = (cwd / job["directory"]).resolve(strict=True)
-    if not cwd.is_relative_to(ROOT / "repo"):
-        raise ValueError("Unsafe directory")
-    result["phase"] = "INIT"
-    env.update(job["env"])
-    run("terraform", "init", "-input=false", "-lockfile=readonly", "-no-color")
-    metadata = json.loads((cwd / ".terraform/terraform.tfstate").read_bytes())
-    if metadata["backend"]["type"] != "http" or any(
-        metadata["backend"]["config"].get(k)
-        for k in ("address", "lock_address", "unlock_address", "username", "password")
-    ):
-        raise ValueError("Use an empty HTTP backend")
-    result["phase"] = "VALIDATE"
-    run("terraform", "validate", "-no-color")
-    plan = ROOT / "saved.plan"
-    if job["plan"]:
-        raw = base64.b64decode(job["plan"], validate=True)
-        if hashlib.sha256(raw).hexdigest() != job["digest"]:
-            raise ValueError("Plan mismatch")
-        plan.write_bytes(raw)
-        result["phase"] = "APPLY"
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
         try:
-            run("terraform", "apply", "-input=false", "-no-color", str(plan))
+            for line in proc.stdout:
+                self.log.write(line)
+            code = proc.wait()
         finally:
-            rescue = cwd / "errored.tfstate"
-            if (
-                rescue.is_file()
-                and not rescue.is_symlink()
-                and rescue.stat().st_size <= LIMIT
-            ):
-                result["rescue"] = base64.b64encode(rescue.read_bytes()).decode()
-    else:
-        result["phase"] = "PLAN"
-        flags = {"plan": [], "destroy": ["-destroy"], "drift": ["-refresh-only"]}[
-            job["intent"]
-        ]
-        try:
-            run(
-                "terraform",
-                "plan",
-                "-input=false",
-                "-no-color",
-                "-detailed-exitcode",
-                "-out=" + str(plan),
-                *flags,
+            timer.cancel()
+        if code not in ok:
+            raise subprocess.CalledProcessError(code, cmd[0])
+        return code
+
+    # --- sources ---------------------------------------------------------------------------------
+
+    def checkout_git(self):
+        job = self.job
+        git = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.followRedirects",
+            "GIT_CONFIG_VALUE_0": "false",
+        }
+        if job["token"]:
+            token = base64.b64encode(("x-access-token:" + job["token"]).encode()).decode()
+            git.update(
+                GIT_CONFIG_COUNT="2",
+                GIT_CONFIG_KEY_1="http.extraHeader",
+                GIT_CONFIG_VALUE_1="Authorization: Basic " + token,
             )
-            changes = False
-        except subprocess.CalledProcessError as exc:
-            if exc.returncode != 2:
-                raise
-            changes = True
-        result["phase"] = "SHOW"
-        if plan.stat().st_size > LIMIT:
-            raise ValueError("Plan too large")
-        doc = json.loads(run("terraform", "show", "-json", str(plan)))
-        result.update(
-            sha=sha,
-            changes=changes,
-            preview=preview(doc),
-            plan=base64.b64encode(plan.read_bytes()).decode(),
+        self.capture("git", "init", "-q", "repo")
+        self.cwd = ROOT / "repo"
+        self.capture("git", "fetch", "--depth=1", "--no-tags", job["repo"], job["sha"] or "refs/heads/" + job["branch"], extra=git)
+        self.capture("git", "checkout", "-q", "--detach", "FETCH_HEAD")
+        sha = self.capture("git", "rev-parse", "HEAD").decode().strip()
+        if job["sha"] and sha != job["sha"]:
+            raise ValueError("Commit changed")
+        if any(
+            p.is_symlink() or p.name in (".terraform", "terraform.tfstate", "terraform.tfstate.backup")
+            for p in self.cwd.rglob("*")
+        ):
+            raise ValueError("Unsafe repo")
+        self.cwd = (self.cwd / job["directory"]).resolve(strict=True)
+        if not self.cwd.is_relative_to(ROOT / "repo"):
+            raise ValueError("Unsafe directory")
+        return sha
+
+    def checkout_template(self):
+        """Copy the image's stacks to the writable work tree; the bundle must be the one planned with."""
+        bundle = tree_digest(TEMPLATES)
+        if bundle != self.job["bundle"]:
+            raise ValueError("Template bundle changed")
+        self.capture("cp", "-r", str(TEMPLATES / "terraform"), str(ROOT / "repo"))
+        self.cwd = ROOT / "repo" / self.job["template"]
+        self.log.write(f"template {self.job['template']} bundle {bundle[:12]}")
+        return bundle[:40]
+
+    # --- terraform -------------------------------------------------------------------------------
+
+    def init(self):
+        self.phase("INIT")
+        self.env.update(self.job["env"])
+        self.stream("terraform", "init", "-input=false", "-lockfile=readonly", "-no-color")
+        metadata = json.loads((self.cwd / ".terraform/terraform.tfstate").read_bytes())
+        if metadata["backend"]["type"] != "http" or any(
+            metadata["backend"]["config"].get(k)
+            for k in ("address", "lock_address", "unlock_address", "username", "password")
+        ):
+            raise ValueError("Use an empty HTTP backend")
+        self.phase("VALIDATE")
+        self.stream("terraform", "validate", "-no-color")
+
+    def plan(self, sha):
+        self.phase("PLAN")
+        flags = {"plan": [], "destroy": ["-destroy"], "drift": ["-refresh-only"]}[self.job["intent"]]
+        saved = ROOT / "saved.plan"
+        code = self.stream(
+            "terraform", "plan", "-input=false", "-no-color", "-detailed-exitcode", "-out=" + str(saved), *flags,
+            ok=(0, 2),
         )
-    result["phase"] = "DONE"
+        self.phase("SHOW")
+        if saved.stat().st_size > LIMIT:
+            raise ValueError("Plan too large")
+        doc = json.loads(self.capture("terraform", "show", "-json", str(saved)))
+        self.result.update(
+            sha=sha,
+            changes=code == 2,
+            preview=preview(doc),
+            plan=base64.b64encode(saved.read_bytes()).decode(),
+        )
+
+    def apply(self):
+        raw = base64.b64decode(self.job["plan"], validate=True)
+        if hashlib.sha256(raw).hexdigest() != self.job["digest"]:
+            raise ValueError("Plan mismatch")
+        saved = ROOT / "saved.plan"
+        saved.write_bytes(raw)
+        self.phase("APPLY")
+        try:
+            self.stream("terraform", "apply", "-input=false", "-no-color", str(saved))
+        finally:
+            rescue = self.cwd / "errored.tfstate"
+            if rescue.is_file() and not rescue.is_symlink() and rescue.stat().st_size <= LIMIT:
+                self.result["rescue"] = base64.b64encode(rescue.read_bytes()).decode()
+
+    # --- host configuration ----------------------------------------------------------------------
+
+    def configure(self, rpc):
+        """Report the stack's hosts; the plugin answers with the stages to run on them (or none)."""
+        self.phase("OUTPUTS")
+        outputs = json.loads(self.capture("terraform", "output", "-json", "-no-color"))
+        plan = rpc("outputs", {**self.lease(), **inventory_contract(outputs)})
+        if plan.get("refused"):
+            raise ValueError(plan["refused"])
+        if not plan.get("stages"):
+            return
+        key = ROOT / "id_ed25519"
+        key.write_text(self.job["ssh_private_key"])
+        key.chmod(0o600)
+        inventory = ROOT / "inventory.json"
+        inventory.write_text(json.dumps(plan["inventory"]))
+        ansible = {
+            "ANSIBLE_PRIVATE_KEY_FILE": str(key),
+            "ANSIBLE_REMOTE_USER": plan["ssh_user"],
+            "ANSIBLE_SSH_ARGS": "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/work/known_hosts "
+            "-o ControlMaster=auto -o ControlPersist=60s",
+            "ANSIBLE_LOCAL_TEMP": "/work/.ansible/tmp",
+            "ANSIBLE_FORCE_COLOR": "0",
+            "ANSIBLE_NOCOLOR": "1",
+            "ANSIBLE_RETRY_FILES_ENABLED": "0",
+            "ANSIBLE_STDOUT_CALLBACK": "default",
+        }
+        if "ansible" in plan["stages"]:
+            self.phase("ANSIBLE")
+            self.stream(
+                "ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "bootstrap.yml"),
+                extra={**ansible, "ANSIBLE_ROLES_PATH": str(TEMPLATES / "ansible" / "roles")},
+                timeout=TIMEOUTS["ansible"],
+            )
+        if "kubespray" in plan["stages"]:
+            self.kubespray(plan["kubespray"], inventory, ansible)
+
+    def kubespray(self, release, inventory, ansible):
+        """Kubespray at the pinned tag, in its own virtualenv (it pins its own Ansible)."""
+        self.phase("KUBESPRAY")
+        self.cwd = ROOT
+        self.stream("git", "clone", "-q", "--depth=1", "--branch", release["version"], release["repository"], "kubespray")
+        self.stream("python", "-m", "venv", "kubespray-venv")
+        venv = ROOT / "kubespray-venv" / "bin"
+        self.stream(str(venv / "pip"), "install", "-q", "--no-cache-dir", "-r", "kubespray/requirements.txt", timeout=900)
+        self.cwd = ROOT / "kubespray"
+        group_vars = TEMPLATES / "kubespray" / "group_vars"
+        self.stream(
+            str(venv / "ansible-playbook"), "-i", str(inventory), "cluster.yml", "--become",
+            "-e", "@" + str(group_vars / "all.yml"), "-e", "@" + str(group_vars / "k8s_cluster.yml"),
+            extra={**ansible, "PATH": str(venv) + ":" + self.env["PATH"]},
+            timeout=TIMEOUTS["kubespray"],
+        )
+
+    def lease(self):
+        return {"id": self.job["id"], "lease": self.job["lease"]}
+
+    def run(self, rpc):
+        job = self.job
+        sha = self.checkout_template() if job.get("template") else self.checkout_git()
+        self.init()
+        if job["intent"] == "configure":
+            self.configure(rpc)
+        elif job["plan"]:
+            self.apply()
+            if job.get("template"):
+                self.configure(rpc)
+        else:
+            self.plan(sha)
+        self.phase("DONE")
+
+
+def execute(job, result, rpc, log):
+    Job(job, result, log).run(rpc)
 
 
 def main():
@@ -190,11 +373,15 @@ def main():
         time.sleep(5)
     os.umask(0o077)
     result = {"id": job["id"], "lease": job["lease"], "phase": "CHECKOUT"}
+    secrets = [*job["env"].values(), job.get("token") or "", job.get("ssh_private_key") or ""]
+    redact = redactor([*secrets, *(base64.b64encode(s.encode()).decode() for s in secrets if s)])
+    log = Log(lambda lines: rpc("log", {"id": job["id"], "lease": job["lease"], "lines": lines}), redact)
     try:
-        execute(job, result)
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError):
-        pass
+        execute(job, result, rpc, log)
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError, httpx.HTTPError) as exc:
+        log.write(f"{result['phase']} failed: {type(exc).__name__}: {exc}")
     finally:
+        log.close()
         print(job["id"], result["phase"], flush=True)
         for _ in range(10):
             try:

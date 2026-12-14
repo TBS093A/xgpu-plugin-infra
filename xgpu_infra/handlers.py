@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from xgpu_infra import runs, tfstate
+from xgpu_infra import runner_settings, runs, templates, tfstate
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
     TargetKind,
@@ -284,6 +284,32 @@ def _tf_run(op: str) -> Callable[[CallContext, RawInput], Any]:
     return run
 
 
+class TemplatesInput(_Input):
+    template: str | None = Field(default=None, max_length=48)  # one template, with its source files
+
+
+def _templates(_ctx: CallContext, inp: TemplatesInput) -> dict[str, Any]:
+    if inp.template:
+        return templates.describe(templates.get(inp.template), files=True)
+    return {"items": [templates.describe(t) for t in templates.catalog().values()]}
+
+
+class SettingsInput(_Input):
+    kubespray_version: str = Field(min_length=1, max_length=32)
+
+
+def _runner_settings(save: bool) -> Callable[[CallContext, Any], Any]:
+    def run(ctx: CallContext, inp: Any) -> Any:
+        if not runs.enabled():
+            raise ServiceDisabled("Terraform runner disabled")
+        with ctx.svc.store.state_connection() as db:
+            if save:
+                return runner_settings.save(db, ctx.project_id, inp.model_dump())
+            return runner_settings.describe(db, ctx.project_id)
+
+    return run
+
+
 # --- use cases: plugin-owned views (frame scripts) -----------------------------------------------
 
 
@@ -350,6 +376,10 @@ OPERATIONS: dict[str, Handler] = {
     "infra.list_states": Handler(NoInput, _states(False), (), _P),
     "infra.state_history": Handler(NoInput, _states(True), (), _P),
     **{op: Handler(RawInput, _tf_run(op), (), Policy.SIGNED_PROJECT) for op in sorted(runs.OPS)},
+    # provisioning templates and the runner's settings
+    "infra.list_templates": Handler(TemplatesInput, _templates),
+    "infra.get_runner_settings": Handler(NoInput, _runner_settings(False), (), _P),
+    "infra.save_runner_settings": Handler(SettingsInput, _runner_settings(True), (), Policy.SIGNED_PROJECT),
     # plugin-owned views
     "infra.prices_ui": Handler(NoInput, _ui_script("prices.js")),
     "infra.cloud_ui": Handler(NoInput, _ui_script("cloud.js")),

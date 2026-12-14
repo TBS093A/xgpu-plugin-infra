@@ -179,9 +179,37 @@ Infra → Terraform state shows project stacks and the 100 latest revisions thro
 
 Run pytest with TEST_INFRA_DSN and TEST_TF_CONFIG pointing at disposable PostgreSQL and S3 configuration for the integration test. It retains test data.
 
-## Git runner
+## Provisioning runner
 
-Build Dockerfile.runner with docker build -f Dockerfile.runner -t xgpu-infra-runner:local . and set XGPU_TF_RUNNER_IMAGE to this tag. Add compose.runner.yml after compose.terraform.yml. The optional worker uses an isolated Compose network and tmpfs. Set XGPU_TF_WORKER_FILE to a file containing openssl rand -hex 32 output and XGPU_TF_SOURCES_FILE to a protected JSON array. Both must be readable by group 10001, mode 0640, owned by a different user from the job UID 20002. Never commit these files. Recreate services when replacing file mounts.
+The runner builds an environment's stack from one of two sources and then configures its hosts.
+
+**Templates** (default): the stacks, the Ansible bootstrap and the Kubespray settings live in this
+repository under [`templates/`](templates/README.md) and ship in both images. Choose New plan in
+Infra → Terraform with an environment and, optionally, a template (empty: the only template that fits
+the environment's provider and kind). The run pins the digest of the whole template bundle, the
+cloud profile revision and, for clusters, the Kubespray release; the runner refuses a job pinned to
+another bundle, and a change of any of them makes a queued run stale. Each environment gets its own
+ed25519 SSH key, made by the plugin on first use and stored encrypted with the state key: the public
+half goes to Terraform (`TF_VAR_ssh_public_key`), the private half only to approved applies and
+`configure` runs.
+
+After an approved template apply the runner reports the stack's `inventory` and `network` outputs.
+The plugin checks them against the environment (roles, counts, server types, provider and location,
+the Kubespray preflight for clusters), records the hosts as managed machines of the project, gives
+free ones to the environment's consumer (Core training, Harness or Artex), retires hosts the stack no
+longer has, and answers with the stages to run: the Ansible bootstrap (`templates/ansible`), then
+Kubespray at the pinned release (cloned into a virtualenv of the job) for clusters. The run ends
+CONFIGURED, or CONFIGURE_FAILED with the infrastructure in place; Configure hosts (`intent:
+configure`) runs the stages again without touching Terraform resources. The Kubespray release is set
+per project in Infra → Cloud settings (`infra.save_runner_settings`), beside the credentials.
+
+Every command's output is redacted (cloud credentials, tokens, keys) and streamed to the plugin: Run
+log (`infra.tf_run_log`) follows it live, and each post is the run's heartbeat (a run silent for 25
+minutes times out).
+
+### Git sources
+
+Build Dockerfile.runner with docker build -f Dockerfile.runner -t xgpu-infra-runner:local . and set XGPU_TF_RUNNER_IMAGE to this tag. Add compose.runner.yml after compose.terraform.yml. The optional worker uses an isolated Compose network and tmpfs. Set XGPU_TF_WORKER_FILE to a file containing openssl rand -hex 32 output and, for Git sources, XGPU_TF_SOURCES_FILE to a protected JSON array (templates need none). Both must be readable by group 10001, mode 0640, owned by a different user from the job UID 20002. Never commit these files. Recreate services when replacing file mounts.
 
 ~~~json
 [{"project_id":42,"environment":"dev","stack":"main","repo":"https://github.com/example/infrastructure.git","branch":"main","directory":"infra/dev"}]
@@ -189,7 +217,7 @@ Build Dockerfile.runner with docker build -f Dockerfile.runner -t xgpu-infra-run
 
 Each entry grants execution to exactly that repo, branch, directory and stack. Use a protected branch with trusted contributors and reviewed modules pinned to immutable revisions. Terraform providers and provisioners execute code with network access and can use environment credentials even during planning. This worker is suitable for trusted code only. An optional token field supplies a read-only GitHub token during fetch. To expose Hetzner or AWS credentials to a job, explicitly add cloud (matching the environment profile name) and credential_revision (matching a saved vault revision). Otherwise no cloud credentials are injected. The worker passes the environment definition as TF_VAR_xgpu_environment. Use an empty HTTP backend block, commit the provider lockfile and avoid symlinks or checked-in state.
 
-In Infra → Terraform choose New plan. Select plan, destroy or drift. Refresh to see the last 100 runs, their stage logs, commit, resource actions and plan digest. Raw provider logs and values are excluded. Drift runs use refresh-only and cannot be approved. Only REVIEW plans can execute, once, within 30 minutes. Use Approve and execute after reviewing the intent and changes. A new plan supersedes pending review. Apply fetches the original SHA and verifies the stored binary plan digest. The runner uses UID 20002 and Linux Landlock for Git and Terraform and exits after each job. Linux Landlock support is required. Each subprocess has a four-minute timeout.
+In Infra → Terraform choose New plan. Select plan, destroy or drift. Refresh to see the last 100 runs, their stage logs, commit, resource actions and plan digest. Raw provider logs and values are excluded. Drift runs use refresh-only and cannot be approved. Only REVIEW plans can execute, once, within 30 minutes. Use Approve and execute after reviewing the intent and changes. A new plan supersedes pending review. Apply fetches the original SHA and verifies the stored binary plan digest. The runner uses UID 20002 and Linux Landlock for Git, Terraform, Ansible and Kubespray and exits after each job. Linux Landlock support is required. Terraform commands time out after 30 minutes, Ansible after an hour, Kubespray after three.
 
 If apply fails or its result is lost, UNCERTAIN blocks the stack. Stop the worker, inspect actual resources, state and locks. When Terraform emitted errored.tfstate and the plugin received it, the encrypted rescue copy can be exported using docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.reconcile export RUN_UUID with stdout redirected into a protected file. A container crash or API outage can prevent rescue. Reconcile manually before using the same command with acknowledge in place of export. Acknowledgment only unblocks the queue. It never writes state or releases locks.
 
@@ -200,7 +228,10 @@ If apply fails or its result is lost, UNCERTAIN blocks the stack. Stop the worke
   the manifest and this registry disagree.
 - `app.py`: the HTTP adapter (delegation token, project and consumer-plugin scoping, the optional
   writer allowlist, domain errors -> HTTP); `tfhttp.py` / `runs.py` add the Terraform state backend
-  and the runner API.
+  and the runner API; `worker.py` is the runner itself (self-contained, its own image).
+- `templates/` + `templates.py`: the provisioning templates and their catalog; `provisioned.py`: a
+  template stack's outputs checked and taken into the inventory; `runner_settings.py`: the
+  per-project Kubespray release.
 - `service.py` / `domain.py`: the inventory use cases and model; `ports.py`: the Core API port and
   adapters; `store.py` / `postgres.py`: the stores; `environments.py`, `catalog.py`, `rates.py`,
   `comparison.py`, `vault.py`: project cloud catalogs, prices and credentials.

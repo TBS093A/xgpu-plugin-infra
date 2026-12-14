@@ -1,4 +1,16 @@
-"""Project-scoped queue for reviewed Git sources and immutable Terraform plans."""
+"""Project-scoped queue of provisioning runs: immutable Terraform plans, then host configuration.
+
+A run builds one stack of an environment from one of two sources:
+
+- a **template** shipped with the plugin (``templates/``), pinned by the digest of the whole bundle;
+- a reviewed **Git** source, enabled per project and stack in ``XGPU_TF_SOURCES``.
+
+``plan``/``destroy`` runs stop at REVIEW until approved, ``drift`` is read only, ``configure`` re-runs
+the host stages of a template stack without touching Terraform resources. An approved template apply
+reports its outputs (``/outputs``): the plugin checks them, takes the hosts into the inventory and
+answers with the stages (Ansible, then Kubespray) the runner runs next. The runner streams its
+redacted output (``/log``), which is also the run's heartbeat.
+"""
 
 import base64
 import hashlib
@@ -11,10 +23,16 @@ from uuid import UUID, uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import HTTPException, Request
 from psycopg.rows import dict_row
+from pydantic import ValidationError
 
+from xgpu_infra import provisioned, runner_settings, templates
 from xgpu_infra.catalog import CatalogError
+from xgpu_infra.domain import AllocationConflict
+from xgpu_infra.kubespray import PreflightError
 from xgpu_infra.tfhttp import issue
 from xgpu_infra.tfstate import LIMIT, Backend, identity
 from xgpu_infra.vault import Vault
@@ -32,25 +50,75 @@ CREATE UNIQUE INDEX tf_one_run ON tf_runs(project_id,environment,stack)
  WHERE status IN ('QUEUED','PLANNING','APPROVED','APPLYING','UNCERTAIN');
 CREATE INDEX tf_history ON tf_runs(project_id,created DESC);
 """
-OPS = {"infra.tf_plan", "infra.tf_approve", "infra.tf_runs"}
+# Template sources, host configuration and the live log
+TEMPLATE_DDL = """
+ALTER TABLE tf_runs ALTER COLUMN repo DROP NOT NULL, ALTER COLUMN branch DROP NOT NULL,
+ ALTER COLUMN directory DROP NOT NULL, ADD COLUMN template text, ADD COLUMN pinned text, ADD COLUMN hosts text,
+ ADD CONSTRAINT tf_run_source CHECK ((template IS NULL) <> (repo IS NULL));
+DROP INDEX tf_one_run;
+CREATE UNIQUE INDEX tf_one_run ON tf_runs(project_id,environment,stack)
+ WHERE status IN ('QUEUED','PLANNING','APPROVED','APPLYING','CONFIGURING','UNCERTAIN');
+CREATE TABLE tf_run_logs (
+ seq bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES tf_runs(id) ON DELETE CASCADE,
+ stage text NOT NULL, line text NOT NULL, at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX tf_run_log_order ON tf_run_logs(run_id, seq);
+CREATE TABLE environment_keys (
+ project_id integer NOT NULL, environment text NOT NULL, public_key text NOT NULL, private_key bytea NOT NULL,
+ created timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(project_id, environment),
+ FOREIGN KEY(project_id, environment) REFERENCES environments(project_id, name) ON DELETE CASCADE
+);
+"""
+OPS = {"infra.tf_plan", "infra.tf_approve", "infra.tf_runs", "infra.tf_run_log"}
+INTENTS = ("plan", "destroy", "drift", "configure")
+RUNNING = ("PLANNING", "APPLYING", "CONFIGURING")
+PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "APPLY", "OUTPUTS", "ANSIBLE", "KUBESPRAY", "DONE")
+HOST_PHASES = ("OUTPUTS", "ANSIBLE", "KUBESPRAY")
+_LOG_SECRETS = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*|((?i:token|password|secret|authorization)\s*[=:]\s*)\S+"
+)
+
+
+def enabled():
+    return bool(os.getenv("XGPU_TF_WORKER_KEY"))
+
+
+# --- sources -------------------------------------------------------------------------------------
 
 
 def source(row):
-    policies = json.loads(Path(os.environ["XGPU_TF_SOURCES"]).read_text())
-    for item in policies:
-        if all(
-            item[k] == row[k]
-            for k in (
-                "project_id",
-                "repo",
-                "branch",
-                "directory",
-                "environment",
-                "stack",
-            )
-        ):
-            return item
+    """The trusted Git source of this project and stack (``XGPU_TF_SOURCES``)."""
+    path = os.getenv("XGPU_TF_SOURCES")
+    if path:
+        for item in json.loads(Path(path).read_text()):
+            if all(item[k] == row[k] for k in ("project_id", "repo", "branch", "directory", "environment", "stack")):
+                return item
     raise HTTPException(403, "Source not enabled for this project and stack")
+
+
+def template_policy(store, db, row, definition):
+    """What a template run is pinned to: the bundle, the template, the credentials and the stage plan."""
+    template = templates.for_environment(definition, row["template"])
+    revision = Vault(store).records(row["project_id"])[definition["profile"]][0]
+    policy = {
+        "template": template.id,
+        "bundle": templates.bundle_digest(),
+        "cloud": definition["profile"],
+        "credential_revision": revision,
+        "stages": list(template.stages),
+        "ssh_user": template.ssh_user,
+    }
+    if "kubespray" in template.stages:
+        known = templates.kubespray_versions()
+        policy["kubespray"] = {
+            "version": runner_settings.kubespray_version(db, row["project_id"]),
+            "repository": known["repository"],
+        }
+    return policy
+
+
+def policy_of(store, db, row, definition):
+    return template_policy(store, db, row, definition) if row["template"] is not None else source(row)
 
 
 def fingerprint(policy):
@@ -59,57 +127,94 @@ def fingerprint(policy):
 
 def validate(row):
     identity(row["project_id"], row["environment"], row["stack"])
+    if row["intent"] not in INTENTS:
+        raise HTTPException(422, "Invalid Terraform source or intent")
+    if row.get("template") is not None:
+        if row["template"] and row["template"] not in templates.catalog():
+            raise HTTPException(422, "Unknown template")
+        return
     if (
-        not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[\w./-]+", row["repo"])
+        row["intent"] == "configure"
+        or not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[\w./-]+", row["repo"])
         or not re.fullmatch(r"[a-zA-Z0-9][\w./-]{0,127}", row["branch"])
         or not re.fullmatch(r"\.|[\w-]+(?:/[\w-]+)*", row["directory"])
         or ".." in row["repo"] + row["branch"]
-        or row["intent"] not in ("plan", "destroy", "drift")
     ):
         raise HTTPException(422, "Invalid Terraform source or intent")
 
 
+# --- operations ----------------------------------------------------------------------------------
+
+
+def _queue(store, db, pid, data):
+    row = {k: str(data.get(k) or default) for k, default in (("environment", ""), ("stack", "main"), ("intent", "plan"))}
+    if data.get("repo"):
+        row.update({k: str(data.get(k) or default) for k, default in (("repo", ""), ("branch", "main"), ("directory", "."))})
+        row["template"] = None
+    else:
+        row.update(repo=None, branch=None, directory=None, template=str(data.get("template") or ""))
+    row.update(project_id=pid, id=uuid4())
+    validate(row)
+    env = db.execute(
+        "SELECT definition FROM environments WHERE project_id=%s AND name=%s", (pid, row["environment"])
+    ).fetchone()
+    if not env:
+        raise HTTPException(409, "Unknown environment")
+    definition = json.loads(env["definition"])
+    try:
+        policy = policy_of(store, db, row, definition)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(422, f"This environment cannot run from a template: {exc}") from None
+    if row["template"] is not None:
+        row["template"] = policy["template"]
+    row["policy"] = fingerprint(policy)
+    row["pinned"] = json.dumps(policy) if row["template"] else None
+    result = db.execute(
+        """INSERT INTO tf_runs(id,project_id,environment,stack,revision,repo,branch,directory,template,pinned,intent,status,policy)
+        SELECT %(id)s,project_id,name,%(stack)s,revision,%(repo)s,%(branch)s,%(directory)s,%(template)s,%(pinned)s,
+        %(intent)s,'QUEUED',%(policy)s FROM environments WHERE project_id=%(project_id)s AND name=%(environment)s
+        ON CONFLICT DO NOTHING RETURNING id""",
+        row,
+    ).fetchone()
+    if result and row["intent"] != "configure":
+        db.execute(
+            """UPDATE tf_runs SET status='SUPERSEDED' WHERE project_id=%(project_id)s
+             AND environment=%(environment)s AND stack=%(stack)s AND status='REVIEW'""",
+            row,
+        )
+    return result
+
+
+def _log(db, pid, data):
+    run = db.execute(
+        "SELECT status FROM tf_runs WHERE project_id=%s AND id=%s", (pid, UUID(str(data["id"])))
+    ).fetchone()
+    if not run:
+        raise HTTPException(404, "Unknown run")
+    rows = db.execute(
+        "SELECT seq,stage,line,at FROM tf_run_logs WHERE run_id=%s AND seq>%s ORDER BY seq LIMIT 500",
+        (UUID(str(data["id"])), int(data.get("after") or 0)),
+    ).fetchall()
+    return {"status": run["status"], "items": rows, "after": rows[-1]["seq"] if rows else int(data.get("after") or 0)}
+
+
 def operation(store, op, pid, data):
-    if not os.getenv("XGPU_TF_SOURCES"):
+    if not enabled():
         raise HTTPException(503, "Terraform runner disabled")
     with store.state_connection() as db:
         db.row_factory = dict_row
         if op == "infra.tf_runs":
             rows = db.execute(
-                """SELECT id,environment,stack,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
+                """SELECT id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
                 CASE WHEN status='REVIEW' AND expires<=now() THEN 'EXPIRED' ELSE status END AS status
                 FROM tf_runs WHERE project_id=%s ORDER BY created DESC LIMIT 100""",
                 (pid,),
             ).fetchall()
             return {"items": rows}
+        if op == "infra.tf_run_log":
+            return _log(db, pid, data)
         if op == "infra.tf_plan":
-            row = {
-                k: str(data[k])
-                for k in (
-                    "environment",
-                    "stack",
-                    "repo",
-                    "branch",
-                    "directory",
-                    "intent",
-                )
-            }
-            row.update(project_id=pid, id=uuid4())
-            validate(row)
-            row["policy"] = fingerprint(source(row))
-            result = db.execute(
-                """INSERT INTO tf_runs(id,project_id,environment,stack,revision,repo,branch,directory,intent,status,policy)
-                SELECT %(id)s,project_id,name,%(stack)s,revision,%(repo)s,%(branch)s,%(directory)s,%(intent)s,'QUEUED',%(policy)s
-                FROM environments WHERE project_id=%(project_id)s AND name=%(environment)s
-                ON CONFLICT DO NOTHING RETURNING id""",
-                row,
-            ).fetchone()
-            if result:
-                db.execute(
-                    """UPDATE tf_runs SET status='SUPERSEDED' WHERE project_id=%(project_id)s
-                     AND environment=%(environment)s AND stack=%(stack)s AND status='REVIEW'""",
-                    row,
-                )
+            result = _queue(store, db, pid, data)
         elif op == "infra.tf_approve":
             result = db.execute(
                 """UPDATE tf_runs r SET status='APPROVED',updated=now(),events=events||' > APPROVED'
@@ -123,6 +228,9 @@ def operation(store, op, pid, data):
         if not result:
             raise HTTPException(409, "Unknown environment, busy stack or stale plan")
         return result
+
+
+# --- runner protocol -----------------------------------------------------------------------------
 
 
 def credentials(store, row, policy, definition):
@@ -150,6 +258,30 @@ def credentials(store, row, policy, definition):
     raise ValueError("Unsupported profile")
 
 
+def environment_key(db, cipher, pid, environment):
+    """The environment's SSH key pair, made on first use; the private half is stored encrypted."""
+    aad = f"ssh/{pid}/{environment}".encode()
+    row = db.execute(
+        "SELECT public_key,private_key FROM environment_keys WHERE project_id=%s AND environment=%s",
+        (pid, environment),
+    ).fetchone()
+    if row is None:
+        key = Ed25519PrivateKey.generate()
+        private = key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()
+        )
+        public = key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+        nonce = os.urandom(12)
+        db.execute(
+            """INSERT INTO environment_keys(project_id,environment,public_key,private_key) VALUES (%s,%s,%s,%s)
+            ON CONFLICT DO NOTHING""",
+            (pid, environment, public.decode() + f" xgpu-{pid}-{environment}", nonce + cipher.encrypt(nonce, private, aad)),
+        )
+        return environment_key(db, cipher, pid, environment)
+    blob = bytes(row["private_key"])
+    return row["public_key"], cipher.decrypt(blob[:12], blob[12:], aad).decode()
+
+
 def transition(db, row, status, phase):
     db.execute(
         """UPDATE tf_runs SET status=%s, updated=now(),events=events||' > '||%s::text WHERE id=%s""",
@@ -157,30 +289,43 @@ def transition(db, row, status, phase):
     )
 
 
+def note(db, run_id, stage, lines):
+    for line in lines:
+        db.execute(
+            "INSERT INTO tf_run_logs(run_id,stage,line) VALUES (%s,%s,%s)",
+            (run_id, stage, "plugin: " + line),
+        )
+
+
 def claim(store, backend):
     with store.state_connection() as db:
         db.row_factory = dict_row
-        db.execute("""UPDATE tf_runs SET status=CASE WHEN status='APPLYING' THEN 'UNCERTAIN' ELSE 'FAILED' END,
-            events=events||' > TIMEOUT' WHERE status IN ('APPLYING','PLANNING') AND updated<now()-interval '25 minutes'""")
+        db.execute("""UPDATE tf_runs SET status=CASE status WHEN 'APPLYING' THEN 'UNCERTAIN'
+            WHEN 'CONFIGURING' THEN 'CONFIGURE_FAILED' ELSE 'FAILED' END,
+            events=events||' > TIMEOUT' WHERE status IN ('APPLYING','PLANNING','CONFIGURING')
+            AND updated<now()-interval '25 minutes'""")
         row = db.execute("""SELECT r.*,e.definition,e.revision AS current_rev,r.expires<=now() AS expired
             FROM tf_runs r JOIN environments e ON e.project_id=r.project_id AND e.name=r.environment
             WHERE status IN ('QUEUED','APPROVED') ORDER BY r.updated LIMIT 1 FOR UPDATE OF r SKIP LOCKED""").fetchone()
         if not row:
             return {}
         apply = row["status"] == "APPROVED"
+        configure = row["intent"] == "configure"
         scope = (row["project_id"], row["environment"], row["stack"])
         try:
-            policy = source(row)
+            definition = json.loads(row["definition"])
+            policy = policy_of(store, db, row, definition)
             if (
                 row["expired"]
                 or row["revision"] != row["current_rev"]
                 or fingerprint(policy) != row["policy"]
             ):
                 raise ValueError("Stale")
-            definition = json.loads(row["definition"])
             env = credentials(store, row, policy, definition)
             if apply:
                 raw = backend.objects.get("plans/" + str(row["id"]), row)
+            if row["template"]:
+                public, private = environment_key(db, backend.objects.cipher, *scope[:2])
         except (
             ValueError,
             KeyError,
@@ -195,80 +340,127 @@ def claim(store, backend):
             return {}
         runner, password = issue(backend.signing, scope, ttl=1500, readonly=not apply)
         address = "http://xgpu-plugin-infra:8000/terraform/" + "/".join(map(str, scope))
-        env.update(
-            {
-                "TF_HTTP_" + k: address
-                for k in ("ADDRESS", "LOCK_ADDRESS", "UNLOCK_ADDRESS")
-            }
-        )
+        env.update({"TF_HTTP_" + k: address for k in ("ADDRESS", "LOCK_ADDRESS", "UNLOCK_ADDRESS")})
         env.update(
             TF_HTTP_USERNAME=runner,
             TF_HTTP_PASSWORD=password,
             TF_VAR_xgpu_environment=json.dumps(definition),
         )
+        job = {
+            **{k: row[k] for k in ("id", "repo", "branch", "directory", "intent", "sha", "digest", "template")},
+            "plan": base64.b64encode(raw).decode() if apply else None,
+            "token": None if row["template"] else policy.get("token"),
+        }
+        if row["template"]:
+            env["TF_VAR_ssh_public_key"] = public
+            job["bundle"] = policy["bundle"]
+            if apply or configure:
+                job["ssh_private_key"] = private
         lease = uuid4()
-        status = "APPLYING" if apply else "PLANNING"
+        status = "APPLYING" if apply else "CONFIGURING" if configure else "PLANNING"
         transition(db, row, status, status)
         db.execute("UPDATE tf_runs SET lease=%s WHERE id=%s", (lease, row["id"]))
+        return {**job, "env": env, "lease": lease}
+
+
+def _running(db, data, statuses=RUNNING):
+    row = db.execute(
+        """SELECT r.*,e.definition FROM tf_runs r JOIN environments e ON e.project_id=r.project_id
+        AND e.name=r.environment WHERE r.id=%s AND r.lease=%s AND r.status = ANY(%s) FOR UPDATE OF r""",
+        (UUID(str(data["id"])), UUID(str(data["lease"])), list(statuses)),
+    ).fetchone()
+    if not row:
+        raise HTTPException(409)
+    return row
+
+
+def log(store, data):
+    """Append the runner's redacted lines; any post, even empty, is the run's heartbeat."""
+    lines = data.get("lines") or []
+    if not isinstance(lines, list) or len(lines) > 200:
+        raise HTTPException(413)
+    with store.state_connection() as db:
+        db.row_factory = dict_row
+        row = _running(db, data)
+        db.execute("UPDATE tf_runs SET updated=now() WHERE id=%s", (row["id"],))
+        for item in lines:
+            stage, line = str(item[0]), str(item[1])
+            if stage not in PHASES:
+                raise HTTPException(400)
+            db.execute(
+                "INSERT INTO tf_run_logs(run_id,stage,line) VALUES (%s,%s,%s)",
+                (row["id"], stage, _LOG_SECRETS.sub(lambda m: (m.group(1) or "") + "[REDACTED]", line)[:2000]),
+            )
+        return {}
+
+
+def outputs(svc, data):
+    """Check what an approved template apply (or a ``configure`` run) built, take its hosts into the
+    inventory, and answer with the stages the runner runs on them next."""
+    with svc.store.state_connection() as db:
+        db.row_factory = dict_row
+        row = _running(db, data, ("APPLYING", "CONFIGURING"))
+        if not row["template"]:
+            raise HTTPException(409, "Only template stacks report their hosts")
+        pinned = json.loads(row["pinned"])
+        definition = json.loads(row["definition"])
+        destroyed = row["intent"] == "destroy"
+        cluster = "kubespray" in pinned["stages"]
+        try:
+            built = provisioned.Outputs.model_validate(data)
+            built.check(definition, destroyed=destroyed)
+            if cluster and built.inventory:
+                provisioned.preflight(definition, built, pinned["kubespray"]["version"])
+            report = provisioned.reconcile(svc, definition, built)
+        except (ValidationError, ValueError, PreflightError, PermissionError, AllocationConflict) as exc:
+            # answered, not raised: the note must commit; the runner then finishes the run as failed
+            note(db, row["id"], "OUTPUTS", [f"refused: {exc}"])
+            return {"refused": "The stack's outputs were refused, see the run log"}
+        note(db, row["id"], "OUTPUTS", report or ["no hosts"])
+        db.execute(
+            "UPDATE tf_runs SET hosts=%s WHERE id=%s",
+            (json.dumps([h.model_dump() for h in built.inventory]), row["id"]),
+        )
+        if destroyed or not built.inventory:
+            return {"stages": []}
+        if row["status"] == "APPLYING":
+            transition(db, row, "CONFIGURING", "CONFIGURING")
         return {
-            **{
-                k: row[k]
-                for k in (
-                    "id",
-                    "repo",
-                    "branch",
-                    "directory",
-                    "intent",
-                    "sha",
-                    "digest",
-                )
-            },
-            "env": env,
-            "lease": lease,
-            "plan": base64.b64encode(raw).decode() if apply else None,
-            "token": policy.get("token"),
+            "stages": pinned["stages"],
+            "ssh_user": pinned["ssh_user"],
+            "kubespray": pinned.get("kubespray"),
+            "inventory": provisioned.ansible_inventory(definition, pinned["template"], built, cluster=cluster),
         }
 
 
 def finish(store, backend, data):
     with store.state_connection() as db:
         db.row_factory = dict_row
-        row = db.execute(
-            """SELECT * FROM tf_runs WHERE id=%s AND lease=%s AND status IN ('PLANNING','APPLYING')
-            FOR UPDATE""",
-            (UUID(data["id"]), UUID(data["lease"])),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409)
+        row = _running(db, data)
         phase = data["phase"]
-        if phase not in (
-            "CHECKOUT",
-            "INIT",
-            "VALIDATE",
-            "PLAN",
-            "SHOW",
-            "APPLY",
-            "DONE",
-        ):
+        if phase not in PHASES:
             raise HTTPException(400)
-        applying = row["status"] == "APPLYING"
+        status = row["status"]
         if phase != "DONE":
-            status = "UNCERTAIN" if applying and phase == "APPLY" else "FAILED"
-            if status == "UNCERTAIN" and data.get("rescue"):
+            if status == "CONFIGURING" or (status == "APPLYING" and phase in HOST_PHASES):
+                failed = "CONFIGURE_FAILED"
+            elif status == "APPLYING" and phase == "APPLY":
+                failed = "UNCERTAIN"
+            else:
+                failed = "FAILED"
+            if failed == "UNCERTAIN" and data.get("rescue"):
                 raw = base64.b64decode(data["rescue"], validate=True)
                 if len(raw) <= LIMIT:
                     nonce = os.urandom(12)
-                    encrypted = nonce + backend.objects.cipher.encrypt(
-                        nonce, raw, row["id"].bytes
-                    )
-                    db.execute(
-                        "UPDATE tf_runs SET rescue=%s WHERE id=%s",
-                        (encrypted, row["id"]),
-                    )
+                    encrypted = nonce + backend.objects.cipher.encrypt(nonce, raw, row["id"].bytes)
+                    db.execute("UPDATE tf_runs SET rescue=%s WHERE id=%s", (encrypted, row["id"]))
                     phase += "_RESCUE_SAVED"
-            transition(db, row, status, phase + "_FAILED")
+            transition(db, row, failed, phase + "_FAILED")
             return {}
-        if applying:
+        if status == "CONFIGURING":
+            transition(db, row, "CONFIGURED", "CONFIGURED")
+            return {}
+        if status == "APPLYING":
             transition(db, row, "APPLIED", "INIT > VALIDATE > APPLIED")
             return {}
         sha = data["sha"]
@@ -295,9 +487,10 @@ def finish(store, backend, data):
         return {}
 
 
-def install(app, store):
-    if not os.getenv("XGPU_TF_SOURCES"):
+def install(app, svc):
+    if not enabled():
         return
+    store = svc.store
     backend = Backend(store.state_connection, os.environ["XGPU_TF_CONFIG_FILE"])
     secret = Path(os.environ["XGPU_TF_WORKER_KEY"]).read_text().strip()
     if len(secret) < 48:
@@ -314,4 +507,8 @@ def install(app, store):
             return claim(store, backend)
         if action == "finish":
             return finish(store, backend, data)
+        if action == "outputs":
+            return outputs(svc, data)
+        if action == "log":
+            return log(store, data)
         raise HTTPException(404)

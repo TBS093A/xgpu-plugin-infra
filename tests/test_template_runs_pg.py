@@ -1,0 +1,143 @@
+"""A template run end to end through the queue: plan, review, approve, apply, outputs, host stages."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import secrets
+
+import pytest
+from pydantic import SecretStr
+from test_template_runner import CLUSTER, _host, _outputs
+
+from xgpu_infra import runner_settings, runs, templates
+from xgpu_infra.ports import FakeCoreInventoryAdapter
+from xgpu_infra.postgres import PostgresInventoryStore
+from xgpu_infra.service import InfraInventoryService
+from xgpu_infra.tfstate import Backend
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("TEST_TF_CONFIG"), reason="requires isolated PostgreSQL and S3"
+)
+
+
+class _Profile:
+    provider = "hetzner"
+    def __init__(self):
+        self.credentials = {"token": SecretStr("hcloud-test-token")}
+
+    def secret(self, key):
+        return self.credentials[key].get_secret_value()
+
+
+class _Vault:
+    revision = 3
+
+    def __init__(self, _store):
+        pass
+
+    def records(self, _pid):
+        return {"main": (self.revision, _Profile())}
+
+
+@pytest.fixture
+def queue(monkeypatch, tmp_path):
+    monkeypatch.setenv("XGPU_TF_WORKER_KEY", str(tmp_path / "worker-key"))
+    monkeypatch.setattr(runs, "Vault", _Vault)
+    store = PostgresInventoryStore(os.environ["TEST_INFRA_DSN"])
+    backend = Backend(store.state_connection, os.environ["TEST_TF_CONFIG"])
+    svc = InfraInventoryService(store=store, core=FakeCoreInventoryAdapter())
+    pid = secrets.randbelow(100000000) + 10000
+    definition = {**CLUSTER, "project_id": pid}
+    with store.state_connection() as db:
+        db.execute("INSERT INTO environments VALUES (%s,'dev',1,%s)", (pid, json.dumps(definition)))
+    return store, backend, svc, pid
+
+
+def _built(pid, workers=2):
+    # machine UIDs are global in the inventory: unique per test project
+    return _outputs(
+        _host("xgpu-7-dev-cp-0", f"hcloud-{pid}0", "control_plane", "cx32", 10),
+        *(_host(f"xgpu-7-dev-w-{i}", f"hcloud-{pid}{i + 1}", "worker", "gx11", 11 + i) for i in range(workers)),
+    )
+
+
+def _lease(job):
+    return {"id": str(job["id"]), "lease": str(job["lease"])}
+
+
+def _log(store, pid, run_id):
+    return [row["line"] for row in runs.operation(store, "infra.tf_run_log", pid, {"id": run_id})["items"]]
+
+
+def test_template_plan_apply_and_host_stages(queue):
+    store, backend, svc, pid = queue
+    queued = runs.operation(store, "infra.tf_plan", pid, {"environment": "dev", "intent": "plan"})
+    run_id = str(queued["id"])
+
+    job = runs.claim(store, backend)
+    assert job["template"] == "hetzner-kubespray" and job["bundle"] == templates.bundle_digest()
+    assert job["repo"] is None and job["token"] is None
+    assert job["env"]["HCLOUD_TOKEN"] == "hcloud-test-token"
+    assert job["env"]["TF_VAR_ssh_public_key"].startswith("ssh-ed25519 ")
+    assert job["env"]["TF_HTTP_USERNAME"].endswith("-read")
+    assert "ssh_private_key" not in job  # a plan never gets the hosts' key
+
+    runs.log(store, {**_lease(job), "lines": [["PLAN", "password=hunter22 Plan: 5 to add"]]})
+    assert _log(store, pid, run_id) == ["password=[REDACTED] Plan: 5 to add"]
+    runs.finish(
+        store,
+        backend,
+        {
+            **_lease(job),
+            "phase": "DONE",
+            "sha": job["bundle"][:40],
+            "changes": True,
+            "preview": "create hcloud_server.worker",
+            "plan": base64.b64encode(b"saved").decode(),
+        },
+    )
+    row = runs.operation(store, "infra.tf_runs", pid, {})["items"][0]
+    assert (row["status"], row["template"]) == ("REVIEW", "hetzner-kubespray")
+    runs.operation(store, "infra.tf_approve", pid, {"id": run_id, "digest": row["digest"], "intent": "plan"})
+
+    job = runs.claim(store, backend)
+    assert "OPENSSH PRIVATE KEY" in job["ssh_private_key"]
+    assert not job["env"]["TF_HTTP_USERNAME"].endswith("-read")
+    plan = runs.outputs(svc, {**_lease(job), **_built(pid)})
+    assert plan["stages"] == ["ansible", "kubespray"]
+    assert plan["kubespray"]["version"] == templates.kubespray_versions()["default"]
+    assert plan["ssh_user"] == "root"
+    assert set(plan["inventory"]["all"]["children"]["kube_node"]["hosts"]) == {"xgpu-7-dev-w-0", "xgpu-7-dev-w-1"}
+    assert {m["consumer"] for m in svc.list_machines(project_id=pid)} == {"core"}
+    runs.finish(store, backend, {**_lease(job), "phase": "DONE"})
+    row = runs.operation(store, "infra.tf_runs", pid, {})["items"][0]
+    assert row["status"] == "CONFIGURED"
+    assert "plugin: xgpu-7-dev-cp-0: recorded, allocated to core" in _log(store, pid, run_id)
+
+
+def test_configure_refused_outputs_and_settings_pin(queue):
+    store, backend, svc, pid = queue
+    with store.state_connection() as db:
+        with pytest.raises(ValueError):
+            runner_settings.save(db, pid, {"kubespray_version": "master"})
+        assert runner_settings.save(db, pid, {"kubespray_version": "v2.26.0"})["kubespray_tested_version"]
+
+    queued = runs.operation(store, "infra.tf_plan", pid, {"environment": "dev", "intent": "configure"})
+    job = runs.claim(store, backend)
+    assert job["intent"] == "configure" and "OPENSSH PRIVATE KEY" in job["ssh_private_key"]
+    answer = runs.outputs(svc, {**_lease(job), **_built(pid, workers=0)})
+    assert "refused" in answer
+    runs.finish(store, backend, {**_lease(job), "phase": "OUTPUTS"})
+    row = runs.operation(store, "infra.tf_runs", pid, {})["items"][0]
+    assert row["status"] == "CONFIGURE_FAILED"
+    assert any("refused: The stack built" in line for line in _log(store, pid, str(queued["id"])))
+    assert svc.list_machines(project_id=pid) == []
+
+    # the Kubespray release is pinned when queued: changing it makes a queued run stale
+    runs.operation(store, "infra.tf_plan", pid, {"environment": "dev", "intent": "plan"})
+    with store.state_connection() as db:
+        runner_settings.save(db, pid, {"kubespray_version": "v2.27.0"})
+    assert runs.claim(store, backend) == {}
+    assert runs.operation(store, "infra.tf_runs", pid, {})["items"][0]["status"] == "FAILED"

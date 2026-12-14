@@ -208,7 +208,18 @@ jobs:
           rc=0
           {
             docker build -f Dockerfile.runner -t infra-runner:ci . \
-              && docker run --rm --network none --read-only --cap-drop ALL infra-runner:ci sh -ec 'test "$(id -u)" = 20002 && terraform version && git --version && setpriv --help | grep landlock-access' \
+              && docker run --rm --network none --read-only --cap-drop ALL infra-runner:ci sh -ec 'test "$(id -u)" = 20002 && terraform version && git --version && python -c "import ansible" && command -v ansible-playbook && ssh -V && setpriv --help | grep landlock-access' \
+              && docker run --rm -e HOME=/tmp infra-runner:ci sh -ec '
+                   python -I -c "import sys; sys.path.insert(0, \"/\"); import worker; print(\"bundle\", worker.tree_digest(\"/opt/xgpu/templates\")[:12])"
+                   cp -r /opt/xgpu/templates/terraform /tmp/stacks
+                   terraform fmt -check -recursive /tmp/stacks
+                   for stack in /tmp/stacks/*/template.json; do
+                     cd "$(dirname "$stack")" && echo "== $(basename "$PWD")"
+                     terraform init -backend=false -lockfile=readonly -input=false -no-color >/dev/null
+                     terraform validate -no-color
+                   done
+                   ANSIBLE_LOCAL_TEMP=/tmp/ansible ANSIBLE_ROLES_PATH=/opt/xgpu/templates/ansible/roles \
+                     ansible-playbook --syntax-check -i localhost, /opt/xgpu/templates/ansible/bootstrap.yml' \
               && docker build -t plugin:ci . \
               && docker run -d --name plugin-ci -p 8000:8000 \
                    -e XGPU_DELEGATION_SECRET=ci-delegation-placeholder-000000000000 \

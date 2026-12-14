@@ -1,0 +1,11 @@
+xgpu_min_disk_gb: 30
+xgpu_base_packages:
+  - ca-certificates
+  - curl
+  - gnupg
+  - chrony
+  - jq
+  - pciutils
+# set per host by the plugin's inventory
+xgpu_role: vps
+xgpu_external_uid: "{{ inventory_hostname }}"

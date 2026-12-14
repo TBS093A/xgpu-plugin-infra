@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1035,7 +1035,7 @@
     },
     {
       "name": "infra.tf_plan",
-      "summary": "Queue a reviewed Git source for Terraform planning",
+      "summary": "Queue a Terraform plan of an environment from a plugin template or a reviewed Git source",
       "mode": "sync",
       "mutating": true,
       "idempotent": false,
@@ -1052,8 +1052,13 @@
             "type": "string",
             "default": "main"
           },
+          "template": {
+            "type": "string",
+            "description": "Plugin template; empty: the environment's only fit"
+          },
           "repo": {
-            "type": "string"
+            "type": "string",
+            "description": "Git source instead of a template"
           },
           "branch": {
             "type": "string",
@@ -1068,17 +1073,14 @@
             "enum": [
               "plan",
               "destroy",
-              "drift"
+              "drift",
+              "configure"
             ],
             "default": "plan"
           }
         },
         "required": [
           "environment",
-          "stack",
-          "repo",
-          "branch",
-          "directory",
           "intent"
         ]
       }
@@ -1105,8 +1107,7 @@
             "type": "string",
             "enum": [
               "plan",
-              "destroy",
-              "drift"
+              "destroy"
             ],
             "default": "plan"
           }
@@ -1139,6 +1140,97 @@
           }
         }
       }
+    },
+    {
+      "name": "infra.tf_run_log",
+      "summary": "Follow the live, redacted output of a Terraform, Ansible or Kubespray run",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "after": {
+            "type": "integer",
+            "default": 0
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.list_templates",
+      "summary": "List the provisioning templates shipped with the plugin, or one with its Terraform files",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "template": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.get_runner_settings",
+      "summary": "View the runner settings of this project (Kubespray release)",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.save_runner_settings",
+      "summary": "Change the Kubespray release clusters of this project are installed and upgraded with",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": false,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "kubespray_version": {
+            "type": "string",
+            "pattern": "^v2\\.[0-9]+\\.[0-9]+$"
+          }
+        },
+        "required": [
+          "kubespray_version"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      }
     }
   ],
   "ui": {
@@ -1152,7 +1244,7 @@
             "id": "settings",
             "label": "Cloud settings",
             "icon": "fa-key",
-            "lead": "Store a verified connection for this project. Use a read-only credential. Enter revision 0 for a new profile or the current revision to rotate. Refresh the catalog after saving.",
+            "lead": "Store a verified, read-only connection per project (revision 0 for new, current to rotate), then refresh the catalog. Set the Kubespray release for clusters below.",
             "layout": [
               {
                 "type": "operation_table",
@@ -1317,6 +1409,22 @@
                       "error": "Could not verify or save. Check the region, credentials, permissions and current revision."
                     }
                   }
+                }
+              },
+              {
+                "type": "operation_form",
+                "props": {
+                  "operation": "infra.get_runner_settings",
+                  "title": "Runner settings",
+                  "submit_label": "SHOW"
+                }
+              },
+              {
+                "type": "operation_form",
+                "props": {
+                  "operation": "infra.save_runner_settings",
+                  "title": "Kubespray release",
+                  "submit_label": "SAVE"
                 }
               }
             ]
@@ -1809,7 +1917,7 @@
             "id": "terraform",
             "label": "Terraform",
             "icon": "fa-database",
-            "lead": "Review the commit and changes before approval. Destroy plans delete resources. Drift checks are read only. Refresh to see progress.",
+            "lead": "Plan an environment from a template or trusted Git source, review, then approve. Destroy deletes resources, drift is read only, Configure hosts reruns Ansible/Kubespray.",
             "layout": [
               {
                 "type": "operation_table",
@@ -1827,6 +1935,9 @@
                     },
                     {
                       "key": "environment"
+                    },
+                    {
+                      "key": "template"
                     },
                     {
                       "key": "stack"
@@ -1862,7 +1973,7 @@
                       "key": "expires"
                     }
                   ],
-                  "empty": "Queue a plan for a trusted Git source.",
+                  "empty": "Queue a plan from a template or a trusted Git source.",
                   "actions": [
                     {
                       "operation": "infra.tf_plan",
@@ -1882,7 +1993,19 @@
                         "repo": "{{row.repo}}",
                         "branch": "{{row.branch}}",
                         "directory": "{{row.directory}}",
-                        "intent": "{{row.intent}}"
+                        "intent": "{{row.intent}}",
+                        "template": "{{row.template}}"
+                      }
+                    },
+                    {
+                      "operation": "infra.tf_plan",
+                      "label": "Configure hosts",
+                      "confirm": "Run the Ansible bootstrap (and Kubespray for clusters) on this stack's hosts again?",
+                      "input": {
+                        "environment": "{{row.environment}}",
+                        "stack": "{{row.stack}}",
+                        "template": "{{row.template}}",
+                        "intent": "configure"
                       }
                     },
                     {
@@ -1896,6 +2019,69 @@
                       }
                     }
                   ]
+                }
+              },
+              {
+                "type": "operation_form",
+                "props": {
+                  "operation": "infra.tf_run_log",
+                  "title": "Run log",
+                  "submit_label": "SHOW"
+                }
+              },
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Templates",
+                  "operation": "infra.list_templates",
+                  "input": {},
+                  "items": "items",
+                  "row_key": "id",
+                  "columns": [
+                    {
+                      "key": "id"
+                    },
+                    {
+                      "key": "name"
+                    },
+                    {
+                      "key": "provider"
+                    },
+                    {
+                      "key": "kind"
+                    },
+                    {
+                      "key": "stages"
+                    },
+                    {
+                      "key": "image_hint"
+                    },
+                    {
+                      "key": "description"
+                    }
+                  ],
+                  "empty": "No templates in this build.",
+                  "actions": [],
+                  "row_actions": [
+                    {
+                      "operation": "infra.tf_plan",
+                      "label": "Plan an environment",
+                      "form": true,
+                      "input": {
+                        "template": "{{row.id}}",
+                        "intent": "plan",
+                        "stack": "main"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "operation_form",
+                "props": {
+                  "operation": "infra.list_templates",
+                  "title": "Template files",
+                  "submit_label": "SHOW"
                 }
               },
               {

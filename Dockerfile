@@ -20,6 +20,7 @@ RUN pip install -r requirements.txt \
 COPY plugin.manifest.json .
 COPY ui ./ui
 RUN python ui/build.py --check
+COPY templates ./templates
 COPY xgpu_infra ./xgpu_infra
 
 USER 10001

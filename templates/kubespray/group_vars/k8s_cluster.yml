@@ -1,0 +1,11 @@
+# Cluster settings of the plugin's Kubespray clusters (merged over Kubespray's own defaults).
+container_manager: containerd
+kube_network_plugin: calico
+kube_proxy_mode: ipvs
+dns_mode: coredns
+# nodes talk over the private network; the API is also reachable on the control plane's public IPs
+# (supplementary_addresses_in_ssl_keys is set by the plugin from the stack's outputs)
+kubeconfig_localhost: true
+# etcd is backed up before every upgrade (KubesprayLifecycleService requires a backup plan)
+etcd_backup_prefix: /var/backups
+etcd_backup_retention_count: 5

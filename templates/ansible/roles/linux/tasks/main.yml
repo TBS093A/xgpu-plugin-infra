@@ -1,0 +1,60 @@
+- name: Supported operating system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == "Debian"
+    fail_msg: "xgpu bootstraps Debian / Ubuntu hosts; {{ ansible_facts.distribution }} is not supported"
+    quiet: true
+
+- name: Enough free disk on /
+  vars:
+    root: "{{ ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first }}"
+  ansible.builtin.assert:
+    that:
+      - root.size_available >= xgpu_min_disk_gb * 1024 * 1024 * 1024
+    fail_msg: "{{ (root.size_available / 1024 ** 3) | round(1) }} GB free on /, at least {{ xgpu_min_disk_gb }} GB needed"
+    quiet: true
+
+- name: DNS resolves
+  ansible.builtin.command: getent hosts github.com
+  changed_when: false
+
+- name: Base packages
+  ansible.builtin.apt:
+    name: "{{ xgpu_base_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Time synchronisation
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true
+
+- name: Host identity directory
+  ansible.builtin.file:
+    path: /etc/xgpu
+    state: directory
+    mode: "0755"
+
+- name: Host identity
+  ansible.builtin.copy:
+    dest: /etc/xgpu/host.json
+    mode: "0644"
+    content: "{{ xgpu_identity | to_nice_json }}\n"
+  vars:
+    xgpu_identity:
+      project_id: "{{ xgpu_project_id }}"
+      environment: "{{ xgpu_environment }}"
+      template: "{{ xgpu_template }}"
+      role: "{{ xgpu_role }}"
+      external_uid: "{{ xgpu_external_uid }}"
+
+- name: Login banner
+  ansible.builtin.copy:
+    dest: /etc/motd
+    mode: "0644"
+    content: |
+      xgpu node {{ inventory_hostname }}
+      project {{ xgpu_project_id }} / environment {{ xgpu_environment }} / role {{ xgpu_role }}
+      Managed by xgpu-infra: changes made here may be overwritten.

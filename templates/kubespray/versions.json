@@ -1,0 +1,5 @@
+{
+  "repository": "https://github.com/kubernetes-sigs/kubespray.git",
+  "default": "v2.27.0",
+  "tested": ["v2.26.0", "v2.27.0"]
+}
