@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.19.0",
+  "version": "1.20.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1635,6 +1635,91 @@
           }
         }
       }
+    },
+    {
+      "name": "infra.list_workloads",
+      "summary": "List available project workload definitions and Designer drafts",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.save_design_draft",
+      "summary": "Save a project template draft without planning or provisioning",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "template": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "design": {
+            "type": "string"
+          },
+          "pools": {
+            "type": "string"
+          },
+          "planes": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "revision",
+          "design",
+          "pools",
+          "planes",
+          "name"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.publish_workload",
+      "summary": "Publish immutable metadata for the delegated plugin in this project",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "definition": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "definition"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      }
     }
   ],
   "ui": {
@@ -1670,7 +1755,8 @@
                     "infra.sources",
                     "infra.get_runner_settings",
                     "infra.images",
-                    "infra.preview_design"
+                    "infra.preview_design",
+                    "infra.list_workloads"
                   ],
                   "actions": [
                     {
@@ -1690,6 +1776,9 @@
                     },
                     {
                       "operation": "infra.release_worker"
+                    },
+                    {
+                      "operation": "infra.save_design_draft"
                     }
                   ],
                   "input": {
@@ -1699,7 +1788,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "s8ml2TBRf8E0jWkT3ZJ+Dz8qcnwrCOc84LG0nb0SLG8="
+                    "sha256": "1/oW5TF3TPqcr/fbemj6k6XIgS2ghpK8xJrbTX3Q7xE="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1733,7 +1822,8 @@
                     "infra.sources",
                     "infra.get_runner_settings",
                     "infra.images",
-                    "infra.preview_design"
+                    "infra.preview_design",
+                    "infra.list_workloads"
                   ],
                   "actions": [
                     {
@@ -1744,6 +1834,9 @@
                     },
                     {
                       "operation": "infra.refresh_catalog"
+                    },
+                    {
+                      "operation": "infra.save_design_draft"
                     }
                   ],
                   "input": {
@@ -1753,7 +1846,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "s8ml2TBRf8E0jWkT3ZJ+Dz8qcnwrCOc84LG0nb0SLG8="
+                    "sha256": "1/oW5TF3TPqcr/fbemj6k6XIgS2ghpK8xJrbTX3Q7xE="
                   }
                 },
                 "children": []
@@ -1794,7 +1887,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "s8ml2TBRf8E0jWkT3ZJ+Dz8qcnwrCOc84LG0nb0SLG8="
+                    "sha256": "1/oW5TF3TPqcr/fbemj6k6XIgS2ghpK8xJrbTX3Q7xE="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -1841,7 +1934,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "s8ml2TBRf8E0jWkT3ZJ+Dz8qcnwrCOc84LG0nb0SLG8="
+                    "sha256": "1/oW5TF3TPqcr/fbemj6k6XIgS2ghpK8xJrbTX3Q7xE="
                   }
                 },
                 "children": []

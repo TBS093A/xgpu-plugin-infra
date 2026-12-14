@@ -26,6 +26,7 @@ from xgpu_infra import (
     runs,
     templates,
     tfstate,
+    workloads,
     workspace,
 )
 from xgpu_infra.collectors import (
@@ -431,6 +432,9 @@ OPERATIONS: dict[str, Handler] = {
     "infra.get_runner_settings": Handler(NoInput, _runner_settings(False), (), _P),
     "infra.save_runner_settings": Handler(SettingsInput, _runner_settings(True), (), Policy.SIGNED_PROJECT),
     # plugin-owned views
+    "infra.list_workloads": Handler(NoInput, workloads.catalog, (), _P),
+    "infra.publish_workload": Handler(workloads.Publish, workloads.publish),
+    "infra.save_design_draft": Handler(workloads.DraftInput, workloads.save_draft, (), Policy.SIGNED_PROJECT),
     "infra.workspace_ui": Handler(NoInput, _ui_script("workspace.js")),
     "infra.workspace": Handler(NoInput, workspace.snapshot, (), _P),
     "infra.import_charges": Handler(StatementInput, charges.import_statement, (), Policy.SIGNED_PROJECT),

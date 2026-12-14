@@ -28,6 +28,7 @@ class Design(BaseModel):
     cidr: str
     subnet: str
     mode: Literal["public", "nat", "private_lan"]
+    skip_collector: list[Literal[0, 1, 2, 3, 4, 5]] = Field(default_factory=list, max_length=6)
     edge: str = ""
     ssh: str = ""
     layout: dict[Node, Annotated[list[Coord], Field(min_length=2, max_length=2)]] = (
@@ -103,7 +104,7 @@ def render(definition):
         }
         for p in definition["pools"]
     ]
-    env["design"] = design.model_dump(exclude={"layout", "ssh"})
+    env["design"] = design.model_dump(exclude={"layout", "ssh", "skip_collector"})
     payload = (
         json.dumps(env, indent=2, sort_keys=True)
         .replace("${", "$${")

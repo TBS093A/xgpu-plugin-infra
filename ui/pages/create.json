@@ -24,7 +24,8 @@
           "infra.sources",
           "infra.get_runner_settings",
           "infra.images",
-          "infra.preview_design"
+          "infra.preview_design",
+          "infra.list_workloads"
         ],
         "actions": [
           {
@@ -35,6 +36,9 @@
           },
           {
             "operation": "infra.refresh_catalog"
+          },
+          {
+            "operation": "infra.save_design_draft"
           }
         ],
         "input": {

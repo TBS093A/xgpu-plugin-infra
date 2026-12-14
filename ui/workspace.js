@@ -185,6 +185,96 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       '</small></span></button>'
     );
   }
+  let registry = { items: [], drafts: {} },
+    offline = false,
+    draftVersion = 0;
+  function library() {
+    return (
+      '<section><header><h3>Infrastructure Designer</h3>' +
+      tag('Draft mode') +
+      '</header><p>Start with a topology. Save your design before connecting a cloud account.</p><div class="grid">' +
+      templates
+        .map((t, i) => {
+          const saved = registry.drafts[t.id];
+          return (
+            '<article><small>' +
+            e(t.provider.toUpperCase()) +
+            ' · ' +
+            (t.kind === 'kubespray' ? 'Kubernetes' : 'VPS') +
+            '</small><h3>' +
+            e(saved?.name || t.name) +
+            '</h3><small>' +
+            e(saved ? 'Saved draft · revision ' + saved.revision : t.description) +
+            '</small>' +
+            btn('startDraft', saved ? 'Resume draft' : 'Open Designer', 'primary', i) +
+            '</article>'
+          );
+        })
+        .join('') +
+      '</div></section>'
+    );
+  }
+  function software() {
+    const node = selectedPool(),
+      kind = draft.kind === 'kubespray' ? 'kubernetes' : 'virtual_machine';
+    const gpu = types.find((x) => x.sku === node.sku)?.gpu_count;
+    const training = node.consumer === 'core' && (kind === 'virtual_machine' || gpu || offline);
+    const list = registry.items.filter(
+      (w) =>
+        w.targets.includes(kind) &&
+        (w.owner === 'infra'
+          ? w.gpu_required
+            ? (offline || gpu) && (kind === 'kubernetes' || training)
+            : training
+          : w.owner === node.consumer),
+    );
+    return (
+      '<section><header><h3>Software · ' +
+      e(destination(node.consumer)) +
+      '</h3>' +
+      tag(kind === 'kubernetes' ? 'Worker' : 'Host') +
+      '</header><div class="grid">' +
+      list
+        .map(
+          (w) =>
+            '<article><h3>' +
+            e(w.display_name) +
+            '</h3><small>' +
+            e(w.owner) +
+            ' · v' +
+            e(w.version) +
+            '</small>' +
+            (w.id === 'infra.collector'
+              ? pick(
+                  'collectorChoice',
+                  'Telemetry',
+                  [
+                    [0, 'Install when OTLP is configured'],
+                    [1, 'Skip installation'],
+                  ],
+                  draft.design.skip_collector?.includes(node.slot || 0) ? 1 : 0,
+                )
+              : '<small>' +
+                (!w.executable
+                  ? 'Published metadata · installer unavailable'
+                  : w.gpu_required
+                    ? 'Automatic on NVIDIA hosts'
+                    : kind === 'kubernetes'
+                      ? 'Automatic on training GPU workers'
+                      : 'Automatic on training hosts') +
+                '</small>') +
+            '</article>',
+        )
+        .join('') +
+      '</div>' +
+      (node.consumer !== 'core' && !list.some((w) => w.owner === node.consumer)
+        ? '<p class="notice">No worker installer published by ' +
+          e(destination(node.consumer)) +
+          '. Infra prepares and assigns the host.</p>'
+        : '') +
+      '</section>'
+    );
+  }
   let part = 'network',
     previewFile = '',
     drag = null;
@@ -397,12 +487,14 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           skuLabel(t) + (t.gpu_count ? ' · ' + t.gpu_count + ' × ' + (t.gpu_model || 'GPU') : ''),
         ]);
       fields =
-        pick(
-          'poolSku',
-          plane ? 'Control plane type' : 'Instance type',
-          [['', 'Choose type'], ...choices],
-          selectedPool()[key],
-        ) +
+        (offline
+          ? '<article><small>Instance type</small>Choose after connecting a cloud account</article>'
+          : pick(
+              'poolSku',
+              plane ? 'Control plane type' : 'Instance type',
+              [['', 'Choose type'], ...choices],
+              selectedPool()[key],
+            )) +
         (plane
           ? pick(
               'poolSize',
@@ -411,7 +503,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               draft.control_plane_count,
             )
           : input('poolSize', 'Instances', selectedPool().count, 'type="number" min="1" max="200"')) +
-        (!plane && cluster
+        (!plane && (cluster || offline)
           ? pick(
               'poolTarget',
               'Destination',
@@ -452,32 +544,47 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
   }
   function readInspector() {
     const n = draft.design;
+    if (el('draftName')) draft.name = el('draftName').value.trim();
+    if (el('collectorChoice')) {
+      const slot = selectedPool().slot || 0;
+      n.skip_collector = (n.skip_collector || []).filter((v) => v !== slot);
+      if (el('collectorChoice').value === '1') n.skip_collector.push(slot);
+    }
     for (const k of ['cidr', 'subnet', 'edge', 'ssh']) if (el(k)) n[k] = el(k).value.trim();
     if (el('routing')) n.mode = el('routing').value;
-    if (el('poolSku')) {
+    if (el('poolSize')) {
       const plane = part === 'control_plane';
-      selectedPool()[plane ? 'control_plane_sku' : 'sku'] = el('poolSku').value;
+      if (el('poolSku')) selectedPool()[plane ? 'control_plane_sku' : 'sku'] = el('poolSku').value;
       selectedPool()[plane ? 'control_plane_count' : 'count'] = Number(el('poolSize').value);
       if (el('poolTarget')) selectedPool().consumer = el('poolTarget').value;
     }
   }
   function designPage() {
     const scroll = el('board')?.parentElement.scrollLeft || 0;
-    header(draft.name + ' · Designer', btn('back', 'Overview'));
+    header((draft.name || source.name) + ' · Designer', btn('back', 'Overview'));
     show(
       '<section><header><div><h3>Network & compute</h3><small>Select a component to edit it. Drag to arrange the diagram.</small></div><div class="row">' +
         (draft.kind === 'kubespray' && workerPools(draft).length < 6
           ? btn('addPool', '+ Worker pool', 'primary')
           : '') +
         btn('resetLayout', 'Auto layout') +
-        btn('designCode', 'Preview HCL') +
+        btn('designCode', offline ? 'Template code' : 'Preview HCL') +
         '</div></header>' +
+        (offline
+          ? '<div class="grid">' +
+            input('draftName', 'Draft name', draft.name || '', 'placeholder="training-dev"') +
+            '<article><b>Draft · ' +
+            e(source.name) +
+            '</b><small>No credentials needed. Select a connected profile before choosing SKUs or running Terraform.</small></article></div>'
+          : '') +
         chart(draft, true) +
         '</section>' +
         inspector() +
+        (['vps', 'worker'].includes(part) || part.startsWith('pool') ? software() : '') +
         '<footer>' +
-        btn('instances', '← Instances') +
-        btn('review', 'Review →', 'primary') +
+        (offline
+          ? btn('setup', 'Connection & sizing') + btn('saveDraft', 'Save project draft', 'primary')
+          : btn('instances', '← Instances') + btn('review', 'Review →', 'primary')) +
         '</footer>',
     );
     el('board').parentElement.scrollLeft = scroll;
@@ -486,6 +593,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (!el('board') || step !== 1.5) return;
     if (['routing', 'poolSku', 'poolSize', 'poolTarget', 'cidr', 'subnet', 'edge', 'ssh'].includes(ev.target.id)) {
       readInspector();
+      if (['poolTarget', 'poolSku'].includes(ev.target.id)) {
+        designPage();
+        return;
+      }
       if (ev.target.id === 'routing') {
         part = 'network';
         designPage();
@@ -598,13 +709,17 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (ctx.view === 'billing') return billing();
     envs = projects.flatMap((p) => (p.output?.environments || []).map((d) => ({ d, p })));
     templates = projects[0]?.output?.templates || [];
+    if (!ctx.aggregate) registry = await read('list_workloads');
     if (mode === 'create') return wizard();
     overview();
   }
   function overview() {
     mode = 'overview';
     clearTimeout(timer);
-    header('Infrastructure', btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')));
+    header(
+      'Infrastructure · 1.20.0',
+      btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
+    );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
     inventory = hosts;
     if (!envs[selected]) selected = 0;
@@ -685,9 +800,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
             ),
           ) +
           '</section>';
-    } else
-      html +=
-        '<section><h3>No environments yet</h3><p>Connect an account in Settings, then choose a template to preview the network and size your hosts.</p></section>';
+    } else html += ctx.aggregate ? '<section>Select a project to design infrastructure.</section>' : library();
     if (hosts.length)
       html +=
         '<details><summary>Inventory · ' +
@@ -724,6 +837,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
   const current = () => envs[selected] || envs[0];
   const skuLabel = (x) => x.sku + ' · ' + x.vcpus + ' vCPU · ' + x.ram_mib / 1024 + ' GiB';
   async function wizard(edit = false) {
+    offline = false;
+    types = [];
+    draftVersion = 0;
     mode = 'create';
     step = 0;
     filter = '';
@@ -854,7 +970,14 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           ? '<footer><small>Use a unique name in this project.</small>' +
             btn('size', 'Select instances →', 'primary') +
             '</footer>'
-          : '<p>First add a matching connection in Settings.</p>';
+          : '<p>Add a matching connection in Settings to plan.</p>';
+        if (!source.repo)
+          html += btn(
+            'startDraft',
+            registry.drafts[source.id] ? 'Resume draft' : 'Design without credentials',
+            '',
+            templates.indexOf(source),
+          );
         html += '</section>';
       }
     } else if (step === 1) {
@@ -1378,6 +1501,50 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         : workers.length + ' in inventory → ' + n + ' requested. Review Terraform changes before applying.';
   }
   const actions = {
+    startDraft: async (v) => {
+      if (ctx.aggregate) return;
+      if (mode !== 'create') await wizard();
+      await actions.template(v);
+      const old = registry.drafts[source.id];
+      draftVersion = old?.revision || 0;
+      draft.name = old?.name || '';
+      draft.location = 'Select region';
+      draft.design = old ? structuredClone(old.design) : defaultDesign(draft);
+      draft.count = old?.pools[0].count || 1;
+      draft.consumer = old?.pools[0].consumer || 'core';
+      draft.extra_pools = (old?.pools || []).slice(1).map((p) => ({ ...p, sku: '' }));
+      draft.control_plane_count = old?.planes ?? draft.control_plane_count;
+      offline = true;
+      types = [];
+      part = 'network';
+      step = 1.5;
+      designPage();
+    },
+    saveDraft: async () => {
+      readInspector();
+      if (draft.name && !/^[a-z][a-z0-9-]{0,47}$/.test(draft.name))
+        throw Error('Use a lowercase draft name with up to 48 letters, digits or hyphens.');
+      const list = workerPools(draft).map(({ slot, count, consumer }) => ({ slot, count, consumer }));
+      const payload = {
+        template: source.id,
+        revision: draftVersion,
+        name: draft.name,
+        planes: draft.control_plane_count,
+        pools: JSON.stringify(list),
+        design: JSON.stringify(draft.design),
+      };
+      await write('save_design_draft', payload);
+      registry = await read('list_workloads');
+      draftVersion = registry.drafts[source.id].revision;
+      status('Project draft saved · revision ' + draftVersion);
+    },
+    setup: async () => {
+      readInspector();
+      offline = false;
+      step = 0;
+      view = 'diagram';
+      renderWizard();
+    },
     designer: () => {
       collect();
       draft.design ??= defaultDesign(draft);
@@ -1403,9 +1570,11 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       part = 'pool' + slot;
       draft.design.layout = {};
       designPage();
-      el('poolSku').scrollIntoView({ block: 'nearest' });
+      el('poolSize').scrollIntoView({ block: 'nearest' });
     },
     deletePool: () => {
+      if (draft.design.skip_collector)
+        draft.design.skip_collector = draft.design.skip_collector.filter((v) => v !== selectedPool().slot);
       draft.extra_pools = draft.extra_pools.filter((p) => 'pool' + p.slot !== part);
       draft.design.layout = {};
       part = 'worker';
@@ -1417,7 +1586,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     },
     designCode: async () => {
       readInspector();
-      await generated();
+      if (!offline) await generated();
       if (!source.files) source.files = (await read('list_templates', { template: source.id })).files;
       show(
         '<header><h3>Terraform · ' +
@@ -1425,7 +1594,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           '</h3>' +
           btn('resumeDesign', '← Diagram') +
           '</header>' +
-          codePreview() +
+          (offline ? '' : codePreview()) +
           Object.entries(source.files)
             .filter(([k]) => k.endsWith('.tf'))
             .map(
@@ -1548,6 +1717,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     new: () => wizard(),
     edit: () => wizard(true),
     template: async (v) => {
+      offline = false;
       source = templates[v];
       Object.assign(draft, {
         design: undefined,
@@ -1564,6 +1734,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       renderWizard();
     },
     repo: (v) => {
+      offline = false;
       source = sources[v];
       Object.assign(draft, {
         design: undefined,

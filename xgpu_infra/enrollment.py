@@ -162,7 +162,7 @@ def deliver(svc, cipher, row):
                     raise ValueError("Unsupported credential format")
             svc.store.finish_sync(m, sid, datetime.now(UTC))
             config = None
-            if policy["collector"]:
+            if policy["collector"] and "infra.collector" in pinned["workloads"][str(host.get("slot", 0))]:
                 config = render_collector_profile(
                     CollectorProfileRequest(
                         target_kind=TargetKind.VM,

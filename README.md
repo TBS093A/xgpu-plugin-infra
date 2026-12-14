@@ -355,3 +355,17 @@ the corresponding workload plugin. These labels support scheduling and do not en
 tenant isolation. Only Core GPU workers get Tower agent DaemonSets. Harness and Artex own
 their runtimes. Stop workloads and agents before using Release assignment on the selected
 worker. Release every assigned worker in a pool before changing its destination.
+
+### Project drafts and workload registry
+
+Select a project in Infra Overview and choose **Open Designer**. A draft stores the
+layout, node counts, consumers and software choices in Infra PostgreSQL. There is
+one draft per project and bundled template. Saving checks the previous revision
+and rejects stale writes. It requires no cloud credentials and starts no Terraform run.
+Connect a provider and select instance types before planning.
+
+`infra.list_workloads` returns the project catalog and drafts. Harness and Artex can
+publish immutable versioned metadata with `infra.publish_workload` using signed
+project delegation, their own namespace and cloud write permission. Published
+metadata cannot execute code. Only bundled roles can be scheduled by the runner.
+Disabling the collector skips installation and does not uninstall an existing one.

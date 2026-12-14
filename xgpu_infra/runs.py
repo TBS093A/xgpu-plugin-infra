@@ -30,7 +30,14 @@ from psycopg.rows import dict_row
 from pydantic import ValidationError
 
 from xgpu_infra import cluster as cluster_ops
-from xgpu_infra import designer, enrollment, provisioned, runner_settings, templates
+from xgpu_infra import (
+    designer,
+    enrollment,
+    provisioned,
+    runner_settings,
+    templates,
+    workloads,
+)
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.kubespray import PreflightError
@@ -127,6 +134,7 @@ def template_policy(store, db, row, definition):
         policy["agent"] = enrollment.endpoints(db, row["project_id"])
         if row["intent"] == "configure":
             enrollment.require_route(policy)
+    policy["workloads"] = workloads.resolve(definition, policy.get("agent", {}).get("collector"))
     if "kubespray" in template.stages:
         policy["kubespray"] = release
     return policy
@@ -445,11 +453,10 @@ def outputs(svc, data):
             # answered, not raised: the note must commit; the runner then finishes the run as failed
             note(db, row["id"], "OUTPUTS", [f"refused: {exc}"])
             return {"refused": "The stack's outputs were refused, see the run log"}
-        pools = provisioned.pool_index(definition)
         note(db, row["id"], "OUTPUTS", report or ["no hosts"])
         db.execute(
             "UPDATE tf_runs SET hosts=%s WHERE id=%s",
-            (json.dumps([dict(h.model_dump(), enroll=provisioned.enroll_agent(definition, pools[h.role, h.slot]))
+            (json.dumps([dict(h.model_dump(), enroll=h.role != "control_plane" and "infra.agent" in pinned["workloads"][str(h.slot)])
                          for h in built.inventory]), row["id"]),
         )
         if destroyed or not built.inventory:

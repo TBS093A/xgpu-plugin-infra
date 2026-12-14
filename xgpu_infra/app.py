@@ -131,12 +131,13 @@ def _scoped_project_id(claims: DelegationClaims | None, requested: int | None) -
     return requested
 
 
-def _consumer_of(claims: DelegationClaims | None, required_scopes: tuple[str, ...]) -> Consumer | None:
-    """The consumer plugin calling on its own behalf; only project-scoped inventory reads are allowed."""
+def _consumer_of(claims: DelegationClaims | None, required_scopes: tuple[str, ...], operation: str = "") -> Consumer | None:
+    """The consumer plugin calling on its own behalf; inventory reads and own workload metadata only."""
     if claims is None or not claims.caller_plugin_id:
         return None
     consumer = _CONSUMER_PLUGINS.get(claims.caller_plugin_id)
-    if consumer is None or claims.project_id is None or tuple(required_scopes) != ("infra:read",):
+    allowed = ("infra:cloud-write",) if operation == "infra.publish_workload" else ("infra:read",)
+    if consumer is None or claims.project_id is None or tuple(required_scopes) != allowed:
         raise HTTPException(status_code=403, detail="Project-scoped inventory read required")
     return consumer
 
@@ -257,7 +258,7 @@ def create_app(
             svc=svc,
             cloud=cloud,
             project_id=_scoped_project_id(claims, requested),
-            consumer=_consumer_of(claims, required),
+            consumer=_consumer_of(claims, required, name),
             signed=claims is not None,
         )
         request.state.infra_operation = name  # labels the request's telemetry
