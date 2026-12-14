@@ -108,3 +108,30 @@ Use infra.compare_offers, infra.provider_regions and infra.account_limits with a
 ## Dashboard
 
 Edit the [plugin-owned UI sources](ui/README.md) and regenerate the installation manifest with `python ui/build.py`. The public comparison view and cloud connection controls use isolated frames. The remaining widgets use the declarative renderer.
+
+## Terraform HTTP state (PostgreSQL and private S3)
+
+Add compose.terraform.yml to Compose. Set XGPU_TF_CONFIG_FILE to a protected absolute JSON file readable by container UID 10001. Without this overlay the HTTP routes stay disabled. The JSON fields are endpoint, bucket, access, secret, key and signing. Generate key and signing independently with openssl rand -hex 32. Use a dedicated bucket and credentials limited to s3:GetObject and s3:PutObject on its objects. Back up the encryption key separately together with synchronized database and object backups. Replacing the key without re-encryption makes old versions unreadable. Keep the service on a trusted private network. Use TLS for any traffic crossing hosts.
+
+Save an environment in Infra first. For a trusted operator on the Compose host, run the following in a fresh directory with an empty HTTP backend block. Disable shell tracing. The generated file contains a one-hour credential for a single project/environment/stack. Pass it only to an isolated runner on the plugin network. Never commit it, put credentials in HCL or forward state to Core. Use a new credential for each run.
+
+~~~sh
+umask 077
+docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.tfhttp issue 42 dev network > runner.env
+~~~
+
+~~~hcl
+terraform {
+  backend "http" {}
+}
+~~~
+
+Pass runner.env via Docker --env-file, delete it after use and run terraform init followed by plan in the container. Terraform supplies the lock UUID. Disabling locking prevents writes. State v4 up to 16 MiB is accepted. A PostgreSQL transaction serializes publication, and each AES-GCM object has a unique path and conditional create. A failed transaction can leave an unreferenced encrypted object. Preserve these objects for reconciliation. The local simulation in terraform.py is independent of this backend.
+
+Infra → Terraform state shows project stacks and the 100 latest revisions through the existing cloud read scope. No raw state, credentials or recovery actions are available there. For recovery, stop runners and reconcile actual resources and any emergency local state first. Use the same operator command prefix as above with these arguments.
+
+- inspect 42 dev network shows the current serial and active fence.
+- release 42 dev network --expected 8 --source 12 closes only expired fence 12 at serial 8. Use -1 for an empty stack.
+- restore 42 dev network --expected 8 --source 4 publishes version 4 as serial 9 on an unlocked stack. This does not roll back cloud resources. Review a fresh plan before applying.
+
+Run pytest with TEST_INFRA_DSN and TEST_TF_CONFIG pointing at disposable PostgreSQL and S3 configuration for the integration test. It retains test data.

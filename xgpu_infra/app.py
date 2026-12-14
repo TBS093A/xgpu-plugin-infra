@@ -13,7 +13,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from xgpu_infra import __version__
+from xgpu_infra import __version__, tfhttp, tfstate
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
@@ -142,6 +142,7 @@ def create_app(
         for cap in manifest_doc.get("capabilities", [])
     }
     app.state.infra_service = svc
+    tfhttp.install(app, svc.store)
     cloud = ProjectCloud(svc.store)
 
     @app.exception_handler(AllocationConflict)
@@ -243,6 +244,13 @@ def create_app(
                 except ValidationError as exc:
                     raise HTTPException(status_code=422, detail="Invalid comparison filters") from exc
                 return {"status": "SUCCEEDED", "progress": 1.0, "output": result}
+            if op in {"infra.list_states", "infra.state_history"}:
+                if not pid or pid < 1 or consumer is not None:
+                    raise HTTPException(403, "Choose a Core project")
+                if not os.getenv("XGPU_TF_CONFIG_FILE"):
+                    raise HTTPException(503, "Terraform storage is disabled")
+                output = tfstate.metadata(svc.store.state_connection, pid, op == "infra.state_history")
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": output}
             if op in CLOUD_OPERATIONS:
                 if pid is None or pid <= 0 or consumer is not None:
                     raise HTTPException(status_code=403, detail="Choose a Core project")

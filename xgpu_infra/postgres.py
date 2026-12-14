@@ -6,6 +6,7 @@ import psycopg
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.environments import CLOUD_DDL, RATE_DDL
 from xgpu_infra.ports import ALLOCATION_DDL, SqlInventoryStore
+from xgpu_infra.tfstate import DDL as STATE_DDL
 from xgpu_infra.vault import VAULT_DDL
 
 _MIGRATIONS = (
@@ -42,6 +43,7 @@ _MIGRATIONS = (
     ";\n".join(CLOUD_DDL),
     RATE_DDL,
     VAULT_DDL,
+    STATE_DDL,
 )
 
 
@@ -68,6 +70,9 @@ class PostgresInventoryStore(SqlInventoryStore):
             if not locked:
                 raise AllocationConflict("A machine operation is already in progress")
             yield
+
+    def state_connection(self):
+        return self._connect()
 
     def _connect(self):
         return psycopg.connect(self._dsn, options="-c search_path=xgpu_infra", connect_timeout=5)

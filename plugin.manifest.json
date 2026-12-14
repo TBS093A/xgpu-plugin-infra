@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "infra",
@@ -955,6 +955,50 @@
           }
         }
       }
+    },
+    {
+      "name": "infra.list_states",
+      "summary": "Stacks for Terraform in this project",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array"
+          }
+        }
+      }
+    },
+    {
+      "name": "infra.state_history",
+      "summary": "Latest 100 revisions for Terraform in this project",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array"
+          }
+        }
+      }
     }
   ],
   "ui": {
@@ -1617,6 +1661,78 @@
                       "input": {}
                     }
                   ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "terraform",
+            "label": "Terraform state",
+            "icon": "fa-database",
+            "lead": "Private state per environment and stack. Check expired locks before recovery.",
+            "layout": [
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Stacks",
+                  "operation": "infra.list_states",
+                  "input": {
+                    "project_id": "{{project_id}}"
+                  },
+                  "items": "items",
+                  "row_key": "key",
+                  "columns": [
+                    {
+                      "key": "environment"
+                    },
+                    {
+                      "key": "stack"
+                    },
+                    {
+                      "key": "status"
+                    },
+                    {
+                      "key": "serial"
+                    },
+                    {
+                      "key": "acquired"
+                    }
+                  ],
+                  "empty": "No Terraform records in this project.",
+                  "actions": [],
+                  "row_actions": []
+                }
+              },
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Latest 100 revisions",
+                  "operation": "infra.state_history",
+                  "input": {
+                    "project_id": "{{project_id}}"
+                  },
+                  "items": "items",
+                  "row_key": "key",
+                  "columns": [
+                    {
+                      "key": "environment"
+                    },
+                    {
+                      "key": "stack"
+                    },
+                    {
+                      "key": "serial"
+                    },
+                    {
+                      "key": "created"
+                    },
+                    {
+                      "key": "restored_from"
+                    }
+                  ],
+                  "empty": "No Terraform records in this project.",
+                  "actions": [],
+                  "row_actions": []
                 }
               }
             ]

@@ -1,0 +1,72 @@
+{
+  "id": "terraform",
+  "label": "Terraform state",
+  "icon": "fa-database",
+  "lead": "Private state per environment and stack. Check expired locks before recovery.",
+  "layout": [
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Stacks",
+        "operation": "infra.list_states",
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "key",
+        "columns": [
+          {
+            "key": "environment"
+          },
+          {
+            "key": "stack"
+          },
+          {
+            "key": "status"
+          },
+          {
+            "key": "serial"
+          },
+          {
+            "key": "acquired"
+          }
+        ],
+        "empty": "No Terraform records in this project.",
+        "actions": [],
+        "row_actions": []
+      }
+    },
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Latest 100 revisions",
+        "operation": "infra.state_history",
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "key",
+        "columns": [
+          {
+            "key": "environment"
+          },
+          {
+            "key": "stack"
+          },
+          {
+            "key": "serial"
+          },
+          {
+            "key": "created"
+          },
+          {
+            "key": "restored_from"
+          }
+        ],
+        "empty": "No Terraform records in this project.",
+        "actions": [],
+        "row_actions": []
+      }
+    }
+  ]
+}

@@ -10,6 +10,7 @@
         "cloud",
         "capacity",
         "environments",
+        "terraform",
         "machines",
         "project-machines",
         "sites",
