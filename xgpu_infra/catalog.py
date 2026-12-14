@@ -24,11 +24,12 @@ Location = Annotated[str, Field(pattern=r"^[A-Za-z0-9-]{1,63}$")]
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: int = Field(gt=0)
-    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,47}$")
     provider: Provider
     location: Location
     ovh_markets: dict[Location, str] = Field(default_factory=dict)
-    allowed_locations: list[Location] = Field(default_factory=list, max_length=100)
+    allowed_locations: list[Location] = Field(default_factory=list, max_length=512)
+    location_filter: str | None = None
     credentials: dict[str, SecretStr] = Field(exclude=True, repr=False)
 
     def secret(self, key: str) -> str:

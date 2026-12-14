@@ -54,11 +54,12 @@
           "fields": [
             {
               "name": "name",
-              "label": "Profile name (lowercase, numbers and hyphens)"
+              "label": "Profile name · lowercase letters, digits or hyphens, e.g. 000"
             },
             {
               "name": "location",
-              "label": "Region or zone"
+              "label": "Region or zone · optional, blank = all available. Hetzner accepts eu or a location like fsn1",
+              "optional": true
             }
           ],
           "variants": {
@@ -165,8 +166,8 @@
           },
           "messages": {
             "project": "Choose a project to manage credentials.",
-            "success": "Connection verified. Refresh the catalog to use the latest instance types.",
-            "error": "Could not save this connection. Refresh the page and check the profile, region and credentials."
+            "success": "Connection verified. Choose a location in Create infrastructure to load its catalog.",
+            "error": "Could not save. Check the profile name, credentials and provider permissions. For automatic discovery allow listing regions or enter one exact location."
           },
           "lookup": {
             "operation": "infra.project_keys",
@@ -191,11 +192,12 @@
           "fields": [
             {
               "name": "name",
-              "label": "Profile name (lowercase, numbers and hyphens)"
+              "label": "Profile name · lowercase letters, digits or hyphens, e.g. 000"
             },
             {
               "name": "location",
-              "label": "Region or zone"
+              "label": "Region or zone · optional, blank = all available. Hetzner accepts eu or a location like fsn1",
+              "optional": true
             }
           ],
           "variants": {
@@ -302,8 +304,8 @@
           },
           "messages": {
             "project": "Choose a project to manage credentials.",
-            "success": "Connection verified. Refresh the catalog to use the latest instance types.",
-            "error": "Could not save this connection. Refresh the page and check the profile, region and credentials."
+            "success": "Connection verified. Choose a location in Create infrastructure to load its catalog.",
+            "error": "Could not save. Check the profile name, credentials and provider permissions. For automatic discovery allow listing regions or enter one exact location."
           },
           "lookup": {
             "operation": "infra.group_keys",

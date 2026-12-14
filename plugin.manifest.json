@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.24.0",
+  "version": "1.25.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -2044,7 +2044,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "Ma/2CaAQLvOyg5BPVLRFmRn5BUX1bhjcuqJUMXDghLY="
+                    "sha256": "uPRR7MrhZhZckEpeJQhzEVsUc8lwGXM4i/Qj2tkMd8k="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -2103,7 +2103,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "Ma/2CaAQLvOyg5BPVLRFmRn5BUX1bhjcuqJUMXDghLY="
+                    "sha256": "uPRR7MrhZhZckEpeJQhzEVsUc8lwGXM4i/Qj2tkMd8k="
                   }
                 },
                 "children": []
@@ -2145,7 +2145,7 @@
                     "title": "GitOps & CI",
                     "height": 955,
                     "version": 2,
-                    "sha256": "Ma/2CaAQLvOyg5BPVLRFmRn5BUX1bhjcuqJUMXDghLY="
+                    "sha256": "uPRR7MrhZhZckEpeJQhzEVsUc8lwGXM4i/Qj2tkMd8k="
                   },
                   "scopeOperation": "infra.ci_reports"
                 },
@@ -2187,7 +2187,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "Ma/2CaAQLvOyg5BPVLRFmRn5BUX1bhjcuqJUMXDghLY="
+                    "sha256": "uPRR7MrhZhZckEpeJQhzEVsUc8lwGXM4i/Qj2tkMd8k="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -2234,7 +2234,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "Ma/2CaAQLvOyg5BPVLRFmRn5BUX1bhjcuqJUMXDghLY="
+                    "sha256": "uPRR7MrhZhZckEpeJQhzEVsUc8lwGXM4i/Qj2tkMd8k="
                   }
                 },
                 "children": []
@@ -2252,11 +2252,12 @@
                     "fields": [
                       {
                         "name": "name",
-                        "label": "Profile name (lowercase, numbers and hyphens)"
+                        "label": "Profile name · lowercase letters, digits or hyphens, e.g. 000"
                       },
                       {
                         "name": "location",
-                        "label": "Region or zone"
+                        "label": "Region or zone · optional, blank = all available. Hetzner accepts eu or a location like fsn1",
+                        "optional": true
                       }
                     ],
                     "variants": {
@@ -2363,8 +2364,8 @@
                     },
                     "messages": {
                       "project": "Choose a project to manage credentials.",
-                      "success": "Connection verified. Refresh the catalog to use the latest instance types.",
-                      "error": "Could not save this connection. Refresh the page and check the profile, region and credentials."
+                      "success": "Connection verified. Choose a location in Create infrastructure to load its catalog.",
+                      "error": "Could not save. Check the profile name, credentials and provider permissions. For automatic discovery allow listing regions or enter one exact location."
                     },
                     "lookup": {
                       "operation": "infra.project_keys",
@@ -2389,11 +2390,12 @@
                     "fields": [
                       {
                         "name": "name",
-                        "label": "Profile name (lowercase, numbers and hyphens)"
+                        "label": "Profile name · lowercase letters, digits or hyphens, e.g. 000"
                       },
                       {
                         "name": "location",
-                        "label": "Region or zone"
+                        "label": "Region or zone · optional, blank = all available. Hetzner accepts eu or a location like fsn1",
+                        "optional": true
                       }
                     ],
                     "variants": {
@@ -2500,8 +2502,8 @@
                     },
                     "messages": {
                       "project": "Choose a project to manage credentials.",
-                      "success": "Connection verified. Refresh the catalog to use the latest instance types.",
-                      "error": "Could not save this connection. Refresh the page and check the profile, region and credentials."
+                      "success": "Connection verified. Choose a location in Create infrastructure to load its catalog.",
+                      "error": "Could not save. Check the profile name, credentials and provider permissions. For automatic discovery allow listing regions or enter one exact location."
                     },
                     "lookup": {
                       "operation": "infra.group_keys",

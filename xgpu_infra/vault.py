@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from xgpu_infra import group_profiles
+from xgpu_infra.capacity import inspect_account
 from xgpu_infra.catalog import CatalogError, Profile, fetch_types, profiles
 from xgpu_infra.domain import AllocationConflict
 
@@ -82,6 +83,33 @@ FIELDS = {
 }
 
 
+def discover(profile, selector):
+    """Only expand to locations returned by the authenticated provider."""
+    rows = inspect_account(profile, False)["items"]
+    locations = set()
+    for row in rows:
+        if profile.provider == "aws" and row.get("label") == "not-opted-in":
+            continue
+        if profile.provider == "gcp" and row.get("label") != "UP":
+            continue
+        zone = row.get("network_zone") or ""
+        if selector and selector not in (zone, zone.split("-")[0]):
+            continue
+        locations.add(row["location"])
+    if not locations:
+        raise CatalogError("No matching provider locations")
+    return sorted(locations)
+
+
+def regional_profiles(records):
+    for name, (revision, profile) in records.items():
+        if not getattr(profile, "allowed_locations", None):
+            yield name, (revision, profile)
+            continue
+        for location in profile.allowed_locations:
+            yield f"{name}@{location}", (revision, profile.model_copy(update={"location":location}))
+
+
 class Vault:
     def __init__(self, store):
         self.store = store
@@ -108,10 +136,10 @@ class Vault:
                 if name not in reserved:
                     result[name]=(scope.revision(rev),profile)
         result.update(self._decode(pid))
-        return result
+        return dict(regional_profiles(result))
 
     def metadata(self,pid,scope=None):
-        return [{"profile":name,"provider":profile.provider,"location":profile.location,"credential_revision":rev}
+        return [{"profile":name,"provider":profile.provider,"location":profile.location if profile.location_filter is None else profile.location_filter,"credential_revision":rev}
             for name,(rev,profile) in self._decode(pid,scope).items()]
 
     def save(self, pid, data, scope=None, actor=None):
@@ -126,21 +154,29 @@ class Vault:
             creds = {k: values[k].strip() for k in FIELDS[provider] if values.get(k)}
             if provider == "gcp":
                 creds["private_key"] = creds["private_key"].replace("\\n", "\n")
-            location = values["location"]
-            raw = {"name": values["name"], "provider": provider, "project_id": pid, "location": location,
+            selector = (values.get("location") or "").strip()
+            if provider=="hetzner":
+                selector=selector.lower()
+            auto=not selector or (provider=="hetzner" and selector in {"eu","eu-central","us","us-east","us-west","ap","ap-southeast"})
+            raw = {"name": values["name"].strip(), "provider": provider, "project_id": pid,
+                   "location": ("us-east-1" if provider=="aws" else "auto") if auto else selector,
                    "credentials": creds}
-            if provider == "ovh" and values.get("market"):
-                raw["ovh_markets"] = {location: values["market"]}
             profile = Profile.model_validate(raw)
             if profile.name in profiles(pid):
                 raise ValueError
+            if auto:
+                locations=discover(profile,selector)
+                raw.update(allowed_locations=locations,location=locations[0],location_filter=selector)
+            if provider == "ovh" and values.get("market"):
+                raw["ovh_markets"]={location:values["market"] for location in raw.get("allowed_locations",[raw["location"]])}
+            profile=Profile.model_validate(raw)
             nonce = os.urandom(12)
             aad = _aad(scope.key if scope else pid, profile.name, revision + 1)
             encrypted = b64encode(nonce + _cipher().encrypt(nonce, json.dumps(raw).encode(), aad)).decode()
-            rows = fetch_types(profile)
+            rows = [] if auto else fetch_types(profile)
         except (ValueError, KeyError, TypeError, OSError, InvalidTag, CatalogError, AttributeError):
             raise CatalogError("Could not verify credentials or decrypt submission") from None
         saved = group_profiles.write(self.store,pid,actor,scope,profile.name,revision,encrypted) if scope else self.store.write_credentials(pid, profile.name, revision, encrypted)
         if not saved:
             raise AllocationConflict("Refresh credential revision before replacing")
-        return {"profile": profile.name, "revision": revision + 1, "verified_types": len(rows)}
+        return {"profile": profile.name, "revision": revision + 1, "verified_types": len(rows), "locations": len(profile.allowed_locations) or 1}

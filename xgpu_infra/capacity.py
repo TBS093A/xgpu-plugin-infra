@@ -36,7 +36,7 @@ def _hetzner(p, client, limits):
         data = _get(client, "https://api.hetzner.cloud/v1/locations", headers=_auth(p.secret("token")),
                     params={"page": page, "per_page": 50}).json()
         for item in data["locations"]:
-            yield {"location": item["name"], "label": item["city"], "country": item["country"]}
+            yield {"location": item["name"], "label": item["city"], "country": item["country"], "network_zone": item.get("network_zone","")}
         if not data["meta"]["pagination"]["next_page"]:
             return
 

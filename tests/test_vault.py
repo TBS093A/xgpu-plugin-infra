@@ -14,13 +14,14 @@ from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.environments import ProjectCloud
 
 
-def seal(cloud, pid, rev=0):
+def seal(cloud, pid, rev=0, **overrides):
     c = cloud.vault.envelope.challenge(pid)
     key = AESGCM.generate_key(256)
     nonce = os.urandom(12)
     public = serialization.load_der_public_key(b64decode(c["spki"]))
     wrap = public.encrypt(key, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
     data = {"name": "dev", "provider": "hetzner", "location": "fsn1", "revision": str(rev), "token": "test-private"}
+    data.update(overrides)
     encrypted = AESGCM(key).encrypt(nonce, json.dumps(data).encode(), c["id"].encode())
     return {"challenge": c["id"], "wrapped": b64encode(wrap).decode(),
             "nonce": b64encode(nonce).decode(), "ciphertext": b64encode(encrypted).decode()}
@@ -72,3 +73,24 @@ def test_rates_match_and_persist(monkeypatch, tmp_path, store_factory):
     assert cloud.types(pid)[0]["monthly_net"] == "8.760"
     assert cloud.offers(search="micro")["total"] == 1
     assert cloud.offers(market="us-east-1")["total"] == 0
+
+
+def test_multiregion_connection(monkeypatch, tmp_path, store_factory):
+    pid = int(uuid4().hex[:7], 16)
+    key = tmp_path / "key"
+    key.write_bytes(os.urandom(32))
+    monkeypatch.setenv("XGPU_VAULT_KEY_FILE", str(key))
+    monkeypatch.delenv("XGPU_CLOUD_PROFILES", raising=False)
+    monkeypatch.setattr(vault, "inspect_account", lambda *_: {"items": [
+        {"location": "fsn1", "network_zone": "eu-central"},
+        {"location": "hel1", "network_zone": "eu-central"},
+        {"location": "ash", "network_zone": "us-east"},
+    ]})
+    cloud = ProjectCloud(store_factory())
+    cloud.vault.save(pid, seal(cloud, pid, name="000", location="eu"))
+    assert set(cloud.vault.records(pid)) == {"000@fsn1", "000@hel1"}
+    assert cloud.vault.metadata(pid)[0]["location"] == "eu"
+    cloud.vault.save(pid, seal(cloud, pid, 1, name="000", location=""))
+    assert {p["location"] for p in cloud.accounts(pid)} == {"fsn1","hel1","ash"}
+    assert cloud.vault.records(pid)["000@ash"][1].location == "ash"
+    assert len(cloud.store.credentials(pid)) == 1

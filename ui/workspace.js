@@ -794,7 +794,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.24.0',
+      'Infrastructure · 1.25.0',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -1023,12 +1023,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         html +=
           '<div class="grid">' +
           input('name', 'Environment name', draft.name, source.repo ? 'readonly' : 'placeholder="training-dev"') +
-          pick(
-            'profile',
-            'Connection',
-            accounts.map((x) => [x.profile, x.profile + ' · ' + x.location]),
-            draft.profile,
-          );
+          connectionPicker(accounts);
         html +=
           pick('consumer', 'Destination', targets, draft.consumer) +
           (source.repo
@@ -1207,7 +1202,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
   }
   async function size(refresh = false) {
     const profile = profiles.find((x) => x.profile === draft.profile);
-    if (!profile) throw Error('Connect a cloud profile in Settings first.');
+    if (!profile)
+      throw Error(
+        profiles.length ? 'Choose a region or zone before sizing.' : 'Connect a cloud profile in Settings first.',
+      );
     draft.location = profile.location;
     draft.provider = profile.provider;
     if (refresh || !profile.type_count || profile.status === 'Stale') {
@@ -1307,6 +1305,58 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (active || data.items.length === 500) timer = setTimeout(() => task(follow), 3500);
   }
 
+  const connectionName = (p) => p.profile.split('@')[0];
+  const connectionNames = (list) => [...new Set(list.map(connectionName))];
+  function locationOptions(list, name) {
+    const rows = list.filter((p) => connectionName(p) === name);
+    return [...(rows.length > 1 ? [['', 'Choose a location']] : []), ...rows.map((p) => [p.profile, p.location])];
+  }
+  function connectionPicker(list) {
+    const known = list.find((p) => p.profile === draft.profile);
+    const names = connectionNames(list);
+    const active = known ? connectionName(known) : names[0];
+    return (
+      pick(
+        'connectionName',
+        'Connection',
+        names.map((n) => [n, n]),
+        active,
+      ) + pick('profile', 'Region or zone', locationOptions(list, active), draft.profile)
+    );
+  }
+  document.addEventListener('change', (ev) => {
+    if (ev.target.id === 'connectionName') {
+      const rows = locationOptions(profiles, ev.target.value);
+      el('profile').innerHTML = options(rows, rows[0]?.[0]);
+    }
+  });
+  function cloudConnections() {
+    return connectionNames(profiles)
+      .map((name, i) => {
+        const rows = profiles.filter((p) => connectionName(p) === name);
+        const first = rows[0];
+        return (
+          '<article><header><h3>' +
+          e(name) +
+          '</h3>' +
+          tag(first.scope || 'project') +
+          '</header><small>' +
+          e(first.provider) +
+          ' · ' +
+          rows.length +
+          ' location(s)</small>' +
+          pick(
+            'catalogLocation' + i,
+            'Catalog region or zone',
+            rows.map((p) => [p.profile, p.location + (p.type_count ? ' · ' + p.type_count + ' types' : '')]),
+            first.profile,
+          ) +
+          btn('connect', 'Refresh selected catalog', '', i) +
+          '</article>'
+        );
+      })
+      .join('');
+  }
   async function settings() {
     header('Cloud connections', btn('refresh', 'Refresh'));
     profiles = (await read('list_profiles')).items;
@@ -1314,24 +1364,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       tags = await read('releases');
     show(
       '<div class="grid">' +
-        (profiles
-          .map(
-            (p) =>
-              '<article><h3>' +
-              e(p.profile) +
-              ' ' +
-              tag(p.scope || 'project') +
-              '</h3><small>' +
-              e(p.provider) +
-              ' · ' +
-              e(p.location) +
-              ' · ' +
-              e(p.type_count) +
-              ' types</small>' +
-              btn('connect', 'Refresh catalog', '', p.profile) +
-              '</article>',
-          )
-          .join('') ||
+        (cloudConnections() ||
           '<article>Use the encrypted forms below for project or group keys. A matching project profile overrides the group profile.</article>') +
         '</div><section><h3>Training VPS & GPU workers · agent enrollment</h3><div class="grid">' +
         input(
@@ -2237,7 +2270,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       return follow();
     },
     log: inspect,
-    connect: async (profile) => {
+    connect: async (i) => {
+      const profile = el('catalogLocation' + i).value;
       await write('refresh_catalog', { profile });
       await settings();
     },

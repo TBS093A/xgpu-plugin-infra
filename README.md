@@ -459,3 +459,14 @@ severities. It forwards no raw logs. Missing evidence is unknown. A PR
 snapshot does not imply a deployed environment. GitOps shows up to five
 recent plan previews per mapped environment and the saved compute estimate,
 not a provider invoice or a predicted cost delta.
+
+### Regional connections
+
+For project and group credentials, leave Region or zone empty to discover
+locations with the provider API when saving the connection. For Hetzner, eu
+limits discovery to European network zones. A concrete location keeps the
+single-location behavior. Discovery needs permission to list locations.
+Re-save the connection to update the discovered set. Each regional catalog
+is fetched separately on demand. A saved environment targets one location.
+Changing the location filter may require reselecting a connection for an
+existing environment. Digits are valid at the start of a connection name.

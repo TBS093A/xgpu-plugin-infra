@@ -334,7 +334,7 @@ class ProposalInput(_Input):
 
 
 class ImageInput(_Input):
-    profile: str = Field(min_length=1, max_length=48)
+    profile: str = Field(min_length=1, max_length=112)
 
 
 class ChargeInput(_Input):
