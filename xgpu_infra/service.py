@@ -14,6 +14,10 @@ class ObserveOnlyProtectionError(RuntimeError):
     """Raised when a destructive action is attempted on an observe-only machine (ADR A07)."""
 
 
+class MachineOwnershipError(PermissionError):
+    """Raised when a caller scoped to one project touches a machine owned by another project."""
+
+
 class InfraInventoryService:
     """Owns Site/Machine definitions and syncs inventory into XGPU Core via CoreInventoryPort."""
 
@@ -47,8 +51,15 @@ class InfraInventoryService:
         - Offline updates ``online=False`` without destroying the machine record.
         """
         now = now or datetime.now(UTC)
-        self.register_site(site)
         existing = self.store.get_machine(external_uid)
+        if (
+            existing is not None
+            and owner_project_id is not None
+            and existing.owner_project_id is not None
+            and existing.owner_project_id != owner_project_id
+        ):
+            raise MachineOwnershipError(f"Machine {external_uid!r} belongs to another project")
+        self.register_site(site)
         next_rev = (existing.resource_version + 1) if existing is not None else 1
 
         machine = Machine(
@@ -73,10 +84,10 @@ class InfraInventoryService:
         self.store.save_machine(synced)
         return synced, sync_res.created
 
-    def sync_site(self, site: str, *, now: datetime | None = None) -> dict[str, Any]:
-        """Idempotently re-sync every machine of ``site`` into XGPU Core."""
+    def sync_site(self, site: str, *, project_id: int | None = None, now: datetime | None = None) -> dict[str, Any]:
+        """Idempotently re-sync every machine of ``site`` (of ``project_id``, when given) into XGPU Core."""
         now = now or datetime.now(UTC)
-        machines = self.store.list_machines(site=site)
+        machines = self.store.list_machines(site=site, project_id=project_id)
         created_count = 0
         updated_count = 0
         for machine in machines:
@@ -97,10 +108,21 @@ class InfraInventoryService:
     def list_machines(self, *, site: str | None = None, project_id: int | None = None) -> list[dict[str, Any]]:
         return [m.to_dict() for m in self.store.list_machines(site=site, project_id=project_id)]
 
-    def destroy_machine(self, external_uid: str) -> dict[str, Any]:
-        """Destroy a managed machine; strictly refuses observe-only machines (ADR A07)."""
+    def list_sites(self, *, project_id: int | None = None) -> list[dict[str, Any]]:
+        """Sites; scoped to a project, only the sites where that project has machines."""
+        sites = self.store.list_sites()
+        if project_id is not None:
+            names = {m.site for m in self.store.list_machines(project_id=project_id)}
+            sites = [s for s in sites if s.name in names]
+        return [s.to_dict() for s in sites]
+
+    def destroy_machine(self, external_uid: str, *, project_id: int | None = None) -> dict[str, Any]:
+        """Destroy a managed machine; strictly refuses observe-only machines (ADR A07).
+
+        Scoped to ``project_id``, a machine of another project is reported as not found (no existence leak).
+        """
         machine = self.store.get_machine(external_uid)
-        if machine is None:
+        if machine is None or (project_id is not None and machine.owner_project_id != project_id):
             raise KeyError(f"Machine {external_uid!r} not found")
         if machine.management_mode == ManagementMode.OBSERVE_ONLY:
             raise ObserveOnlyProtectionError(

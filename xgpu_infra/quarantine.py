@@ -18,6 +18,7 @@ from __future__ import annotations
 import enum
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -34,6 +35,36 @@ SCANNER_VERSIONS: dict[str, str] = {
 }
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+# Scans may only read below this directory: the caller names a quarantine dir, never a host path.
+QUARANTINE_ROOT_ENV = "XGPU_INFRA_QUARANTINE_ROOT"
+# Bounds of one scan: larger files are reported unsupported, more files make the scan PARTIAL.
+MAX_FILE_BYTES = 5 * 1024 * 1024
+MAX_FILES = 20_000
+
+
+class QuarantinePathError(ValueError):
+    """The requested quarantine directory is not below the configured quarantine root."""
+
+
+class QuarantineNotConfiguredError(RuntimeError):
+    """No quarantine root is configured, so no directory may be scanned (fail closed)."""
+
+
+def resolve_quarantine_dir(requested: str, root: str | Path | None = None) -> Path:
+    """Confine ``requested`` (relative to the root, or absolute inside it) to the quarantine root.
+
+    The root comes from ``XGPU_INFRA_QUARANTINE_ROOT`` unless given; without one nothing is scanned.
+    Symlinks and ``..`` are resolved before the check, so neither can leave the root.
+    """
+    raw_root = root if root is not None else os.getenv(QUARANTINE_ROOT_ENV, "").strip()
+    if not raw_root:
+        raise QuarantineNotConfiguredError(f"{QUARANTINE_ROOT_ENV} is not set: quarantine scans are disabled")
+    base = Path(raw_root).resolve()
+    target = (base / requested).resolve()
+    if target == base or not target.is_relative_to(base):
+        raise QuarantinePathError(f"quarantine_dir must be a directory inside {QUARANTINE_ROOT_ENV}")
+    return target
 
 # Externally controlled detection patterns (policy lives OUTSIDE any scanned repository).
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -200,10 +231,23 @@ def run_quarantine_scan(req: QuarantineScanRequest) -> QuarantineScanReport:
     sbom_components: list[str] = []
     unsupported_files: list[str] = []
     code_files_scanned = 0
+    skipped_symlinks: list[str] = []
+    truncated = False
 
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+    # Never follow a symlink out of the quarantine dir: it is reported, not read.
+    candidates = sorted(p for p in root.rglob("*") if p.is_symlink() or p.is_file())
+    for index, path in enumerate(candidates):
         rel = path.relative_to(root).as_posix()
         if rel.startswith(".git/"):
+            continue
+        if path.is_symlink():
+            skipped_symlinks.append(rel)
+            continue
+        if index >= MAX_FILES:
+            truncated = True
+            break
+        if path.stat().st_size > MAX_FILE_BYTES:
+            unsupported_files.append(rel)
             continue
         raw = path.read_bytes()
         file_hashes[rel] = hashlib.sha256(raw).hexdigest()
@@ -313,12 +357,17 @@ def run_quarantine_scan(req: QuarantineScanRequest) -> QuarantineScanReport:
         incomplete_reasons.append("missing_supported_lockfile")
     if unsupported_files:
         incomplete_reasons.append(f"unsupported_files:{len(unsupported_files)}")
+    if skipped_symlinks:
+        incomplete_reasons.append(f"skipped_symlinks:{len(skipped_symlinks)}")
+    if truncated:
+        incomplete_reasons.append(f"file_limit_exceeded:{MAX_FILES}")
 
     coverage = {
         "complete": not incomplete_reasons,
         "code_files_scanned": code_files_scanned,
         "lockfiles_found": lockfiles_found,
         "unsupported_files": unsupported_files,
+        "skipped_symlinks": skipped_symlinks,
         "incomplete_reasons": incomplete_reasons,
     }
 
