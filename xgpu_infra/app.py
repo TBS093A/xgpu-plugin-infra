@@ -232,6 +232,9 @@ def create_app(
             request.state.infra_project = pid
             request.state.infra_id = body.operation_id
         try:
+            if op == "infra.prices_ui":
+                script = (MANIFEST_PATH.parent / "ui" / "prices.js").read_text(encoding="utf-8")
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": {"script": script}}
             if op == "infra.public_offers":
                 try:
                     result = cloud.offers(**{k: v for k, v in inp.items() if k != "project_id"})

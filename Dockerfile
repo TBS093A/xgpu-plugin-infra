@@ -17,6 +17,8 @@ RUN pip install -r requirements.txt \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin plugin \
     && mkdir /data && chown plugin /data
 COPY plugin.manifest.json .
+COPY ui ./ui
+RUN python ui/build.py --check
 COPY xgpu_infra ./xgpu_infra
 
 USER 10001

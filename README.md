@@ -104,3 +104,7 @@ Add compose.refresh.yml to COMPOSE_FILE for XGPU_CLOUD_AUTO_REFRESH=1. The plugi
 Project environments preserve their original totals alongside a current monthly estimate when every pool has a recent rate. Rate changes never edit approved definitions. No currency conversion. Price order is within currency. The hourly budget requires a currency. Public sizing filters include known hardware only. EC2 public GPU counts are limited to G, Gr and P families because the pricing CSV also counts some non-GPU accelerators.
 
 Use infra.compare_offers, infra.provider_regions and infra.account_limits with a Core project. Regions and quotas use a connected profile name and query the provider on request. Additional permissions may be needed for AWS DescribeRegions and ListServiceQuotas, Azure subscription locations and Compute usages, OVH regions and quotas, or GCP zones and regions. AWS reports applied EC2 limits without usage. Hetzner quotas require its console. GCP usage is regional. Discovery does not grant access or reserve stock. Only an explicit positive Hetzner location availability flag passes the confirmed stock filter.
+
+## Dashboard
+
+Edit the [plugin-owned UI sources](ui/README.md) and regenerate the installation manifest with `python ui/build.py`. The public comparison view uses an isolated frame. The remaining pages use the declarative renderer.

@@ -1,0 +1,73 @@
+{
+  "id": "sites",
+  "label": "Sites",
+  "icon": "fa-building",
+  "lead": "Create a site, assign hosts and sync its machines with XGPU Core.",
+  "layout": [
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Sites",
+        "operation": "infra.list_sites",
+        "items": "items",
+        "row_key": "name",
+        "columns": [
+          {
+            "key": "name"
+          },
+          {
+            "key": "location"
+          },
+          {
+            "key": "region",
+            "format": "badge"
+          },
+          {
+            "key": "description"
+          },
+          {
+            "key": "machine_count",
+            "label": "Hosts"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "infra.register_site",
+            "label": "Add site",
+            "icon": "fa-plus"
+          }
+        ],
+        "row_actions": [
+          {
+            "operation": "infra.register_site",
+            "label": "Edit",
+            "form": true,
+            "input": {
+              "name": "{{row.name}}",
+              "location": "{{row.location}}",
+              "region": "{{row.region}}",
+              "description": "{{row.description}}"
+            }
+          },
+          {
+            "operation": "infra.import_host",
+            "label": "Add host",
+            "form": true,
+            "input": {
+              "site": "{{row.name}}"
+            }
+          },
+          {
+            "operation": "infra.sync_inventory",
+            "label": "Sync Core",
+            "confirm": "Publish Core assignments at this site? Other consumers will be skipped.",
+            "input": {
+              "site": "{{row.name}}"
+            }
+          }
+        ],
+        "empty": "Add a site to group your hosts."
+      }
+    }
+  ]
+}

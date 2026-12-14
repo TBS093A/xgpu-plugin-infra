@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "infra",
@@ -911,6 +911,28 @@
           }
         }
       }
+    },
+    {
+      "name": "infra.prices_ui",
+      "summary": "Read the public price comparison UI bundle",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "script": {
+            "type": "string"
+          }
+        }
+      }
     }
   ],
   "ui": {
@@ -1082,6 +1104,11 @@
                           "optional": false
                         }
                       ]
+                    },
+                    "messages": {
+                      "project": "Choose a project to manage credentials.",
+                      "success": "Credentials verified and saved.",
+                      "error": "Could not verify or save. Check the region, credentials, permissions and current revision."
                     }
                   }
                 }
@@ -1095,67 +1122,84 @@
             "lead": "Linux compute for 730 hours. Prices sorted within currency. Hardware filters omit unknown specifications. Stock and account limits require a connected profile.",
             "layout": [
               {
-                "type": "operation_table",
+                "type": "stack",
                 "props": {
-                  "title": "Public offers",
-                  "operation": "infra.public_offers",
-                  "filters": true,
-                  "input": {},
-                  "items": "items",
-                  "row_key": "key",
-                  "columns": [
-                    {
-                      "key": "provider",
-                      "label": "Provider"
-                    },
-                    {
-                      "key": "rate_market",
-                      "label": "Market"
-                    },
-                    {
-                      "key": "sku",
-                      "label": "SKU"
-                    },
-                    {
-                      "key": "vcpus",
-                      "label": "vCPU"
-                    },
-                    {
-                      "key": "ram_mib",
-                      "label": "RAM MiB"
-                    },
-                    {
-                      "key": "gpu_count",
-                      "label": "GPU"
-                    },
-                    {
-                      "key": "currency",
-                      "label": "Currency"
-                    },
-                    {
-                      "key": "hourly_net",
-                      "label": "Hourly"
-                    },
-                    {
-                      "key": "monthly_net",
-                      "label": "Monthly"
-                    },
-                    {
-                      "key": "rate_as_of",
-                      "label": "Checked",
-                      "format": "ago"
-                    },
-                    {
-                      "key": "freshness",
-                      "label": "Data",
-                      "format": "badge"
-                    }
+                  "operation": "infra.prices_ui",
+                  "operations": [
+                    "infra.public_offers"
                   ],
-                  "empty": "No matching prices. Try fewer filters.",
-                  "actions": [],
-                  "row_actions": [],
-                  "refresh_seconds": 300
-                }
+                  "frame": {
+                    "version": 1,
+                    "height": 1030,
+                    "title": "Compare public cloud offers",
+                    "sha256": "ZUCj9lLcUjH8u4RFBwuSx1q25yd989eI9bzn5jeX1fI="
+                  }
+                },
+                "children": [
+                  {
+                    "type": "operation_table",
+                    "props": {
+                      "title": "Public offers",
+                      "operation": "infra.public_offers",
+                      "filters": true,
+                      "input": {},
+                      "items": "items",
+                      "row_key": "key",
+                      "columns": [
+                        {
+                          "key": "provider",
+                          "label": "Provider"
+                        },
+                        {
+                          "key": "rate_market",
+                          "label": "Market"
+                        },
+                        {
+                          "key": "sku",
+                          "label": "SKU"
+                        },
+                        {
+                          "key": "vcpus",
+                          "label": "vCPU"
+                        },
+                        {
+                          "key": "ram_mib",
+                          "label": "RAM MiB"
+                        },
+                        {
+                          "key": "gpu_count",
+                          "label": "GPU"
+                        },
+                        {
+                          "key": "currency",
+                          "label": "Currency"
+                        },
+                        {
+                          "key": "hourly_net",
+                          "label": "Hourly"
+                        },
+                        {
+                          "key": "monthly_net",
+                          "label": "Monthly"
+                        },
+                        {
+                          "key": "rate_as_of",
+                          "label": "Checked",
+                          "format": "ago"
+                        },
+                        {
+                          "key": "freshness",
+                          "label": "Data",
+                          "format": "badge"
+                        }
+                      ],
+                      "empty": "No matching prices. Try fewer filters.",
+                      "actions": [],
+                      "row_actions": [],
+                      "refresh_seconds": 300
+                    }
+                  }
+                ]
               }
             ]
           },
@@ -1455,7 +1499,16 @@
                     },
                     {
                       "key": "monthly_net",
-                      "label": "Saved monthly"}, {"key": "current_monthly", "label": "Current monthly"}, {"key": "checked_at", "label": "Price checked", "format": "ago"
+                      "label": "Saved monthly"
+                    },
+                    {
+                      "key": "current_monthly",
+                      "label": "Current monthly"
+                    },
+                    {
+                      "key": "checked_at",
+                      "label": "Price checked",
+                      "format": "ago"
                     },
                     {
                       "key": "name"

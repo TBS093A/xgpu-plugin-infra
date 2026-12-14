@@ -1,0 +1,145 @@
+{
+  "id": "machines",
+  "label": "Machines",
+  "icon": "fa-server",
+  "lead": "Assign a machine to Core training, Harness or Artex. Use Project machines to add hosts to a project. Sync publishes Core assignments only.",
+  "layout": [
+    {
+      "type": "grid",
+      "props": {
+        "columns": 3
+      },
+      "children": [
+        {
+          "type": "stat",
+          "props": {
+            "operation": "infra.list_machines",
+            "path": "items.length",
+            "label": "Machines",
+            "hint": "across all sites"
+          }
+        },
+        {
+          "type": "stat",
+          "props": {
+            "operation": "infra.list_machines",
+            "path": "site_count",
+            "label": "Sites",
+            "hint": "with discovered hosts"
+          }
+        },
+        {
+          "type": "stat",
+          "props": {
+            "operation": "infra.list_machines",
+            "path": "online_count",
+            "label": "Online",
+            "hint": "at last observation"
+          }
+        }
+      ]
+    },
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Inventory",
+        "operation": "infra.list_machines",
+        "items": "items",
+        "row_key": "external_uid",
+        "columns": [
+          {
+            "key": "name"
+          },
+          {
+            "key": "site",
+            "format": "badge"
+          },
+          {
+            "key": "consumer",
+            "label": "Assigned to",
+            "format": "badge"
+          },
+          {
+            "key": "owner_project_id",
+            "label": "Project"
+          },
+          {
+            "key": "online",
+            "format": "bool"
+          },
+          {
+            "key": "core_server_id",
+            "label": "Core ID"
+          },
+          {
+            "key": "last_synced_at",
+            "label": "Synced",
+            "format": "ago"
+          },
+          {
+            "key": "address",
+            "format": "code"
+          },
+          {
+            "key": "last_observed_at",
+            "label": "Seen",
+            "format": "ago"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "infra.sync_inventory",
+            "label": "Sync Core",
+            "icon": "fa-arrows-rotate"
+          },
+          {
+            "operation": "infra.import_host",
+            "label": "Import host",
+            "icon": "fa-plus"
+          }
+        ],
+        "row_actions": [
+          {
+            "operation": "infra.allocate_machine",
+            "label": "Assign / release",
+            "form": true,
+            "input": {
+              "external_uid": "{{row.external_uid}}",
+              "consumer": "{{row.consumer}}",
+              "resource_version": "{{row.resource_version}}"
+            }
+          },
+          {
+            "operation": "infra.import_host",
+            "label": "Edit",
+            "form": true,
+            "input": {
+              "external_uid": "{{row.external_uid}}",
+              "site": "{{row.site}}",
+              "name": "{{row.name}}",
+              "management_mode": "{{row.management_mode}}",
+              "address": "{{row.address}}",
+              "online": "{{row.online}}",
+              "ram": "{{row.ram}}",
+              "gpu": "{{row.gpu}}",
+              "cpu": "{{row.cpu}}"
+            }
+          }
+        ],
+        "empty": "Import a host to start tracking machines."
+      }
+    },
+    {
+      "type": "operation_history",
+      "props": {
+        "title": "Recent infrastructure operations",
+        "operations": [
+          "infra.allocate_machine",
+          "infra.sync_inventory",
+          "infra.import_host",
+          "infra.destroy_machine"
+        ]
+      }
+    }
+  ]
+}
