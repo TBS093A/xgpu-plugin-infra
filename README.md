@@ -5,6 +5,9 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
 ## Responsibilities & Boundaries
 
 - Owns `Site` / `Location` and `Machine` inventory in its own durable plugin store (`SqliteInventoryStore` by default for local-lab).
+- Does **not** provision infrastructure. The provisioning prototypes (Terraform runner, Ansible
+  bootstrap, cloud/multicloud adapters, fleet autoscaler, Kubespray, Kubernetes connector) were
+  never reachable from the service and were removed; they are in the history up to `v0.7.1`.
 - Syncs discovered hosts into XGPU Core **exclusively** through the versioned Core API `POST /compute/v1/import-host` — never writes directly to Core PostgreSQL tables.
 - Supports graduated `ManagementMode`:
   - `observe-only`: discovers & syncs host inventory/freshness without installing an agent, without taking ownership into Terraform, and strictly refuses `infra.destroy_machine` (`409 Conflict`).
