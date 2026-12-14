@@ -153,21 +153,25 @@ class SqlCatalogStore:
         ]
 
     def save_environment(self, pid: int, name: str, revision: int, data: dict) -> None:
-        payload = json.dumps(data)
-        if revision == 0:
-            rows = self._execute(
-                """INSERT INTO environments(project_id,name,revision,definition) VALUES (?,?,1,?)
-                   ON CONFLICT(project_id,name) DO NOTHING RETURNING revision""",
-                (pid, name, payload),
-            )
-        else:
-            rows = self._execute(
-                """UPDATE environments SET revision=revision+1, definition=?
-                   WHERE project_id=? AND name=? AND revision=? RETURNING revision""",
-                (payload, pid, name, revision),
-            )
-        if not rows:
-            raise AllocationConflict("Environment changed or already exists. Refresh and retry.")
+        save_definition(self._execute, pid, name, revision, data)
+
+
+def save_definition(execute, pid, name, revision, data):
+    payload = json.dumps(data)
+    if revision == 0:
+        rows = execute(
+            """INSERT INTO environments(project_id,name,revision,definition) VALUES (?,?,1,?)
+               ON CONFLICT(project_id,name) DO NOTHING RETURNING revision""",
+            (pid, name, payload),
+        )
+    else:
+        rows = execute(
+            """UPDATE environments SET revision=revision+1, definition=?
+               WHERE project_id=? AND name=? AND revision=? RETURNING revision""",
+            (payload, pid, name, revision),
+        )
+    if not rows:
+        raise AllocationConflict("Environment changed or already exists. Refresh and retry.")
 
 
 def _identity(p: Profile) -> dict:
@@ -334,7 +338,7 @@ class ProjectCloud:
                 row["monthly_net"] = format(Decimal(row["monthly_net"] or "0") + Decimal(price), "f")
         return list(grouped.values())
 
-    def save(self, pid: int, spec: Environment) -> dict[str, Any]:
+    def definition(self, pid: int, spec: Environment) -> dict[str, Any]:
         snapshot = next(
             ((meta, items) for meta, items in self._snapshots(pid) if meta["profile"] == spec.profile), None
         )
@@ -373,5 +377,9 @@ class ProjectCloud:
             "vcpus": sum(p["count"] * p["type"]["vcpus"] for p in pools),
             "ram_mib": sum(p["count"] * p["type"]["ram_mib"] for p in pools),
         }
+        return definition
+
+    def save(self, pid: int, spec: Environment) -> dict[str, Any]:
+        definition = self.definition(pid, spec)
         self.store.save_environment(pid, spec.name, spec.revision, definition)
         return definition

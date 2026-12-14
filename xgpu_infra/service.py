@@ -194,6 +194,18 @@ class InfraInventoryService:
                 created_count += 1
         return {"site": site, "total": len(machines), "created": created_count, "updated": len(machines) - created_count}
 
+    def publish_configured(self, project_id: int, environment: str, hosts: list[dict]) -> int:
+        """Publish only compute nodes from this job, never the entire site."""
+        published = 0
+        for host in hosts:
+            machine = self._get_scoped(host["external_uid"], project_id)
+            if machine.labels.get("xgpu-environment") != environment:
+                raise AllocationConflict("Environment mismatch")
+            if machine.consumer == Consumer.CORE and host["role"] != "control_plane":
+                self._publish(machine, datetime.now(UTC))
+                published += 1
+        return published
+
     def _publish(self, machine: Machine, now: datetime) -> bool:
         # Pin the allocation before HTTP: a timeout may mean Core committed the import.
         with self.store.machine_lock(machine.external_uid):

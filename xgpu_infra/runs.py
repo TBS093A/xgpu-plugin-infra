@@ -146,14 +146,14 @@ def validate(row):
 # --- operations ----------------------------------------------------------------------------------
 
 
-def _queue(store, db, pid, data):
+def queue_run(store, db, pid, data, *, request=None):
     row = {k: str(data.get(k) or default) for k, default in (("environment", ""), ("stack", "main"), ("intent", "plan"))}
     if data.get("repo"):
         row.update({k: str(data.get(k) or default) for k, default in (("repo", ""), ("branch", "main"), ("directory", "."))})
         row["template"] = None
     else:
         row.update(repo=None, branch=None, directory=None, template=str(data.get("template") or ""))
-    row.update(project_id=pid, id=uuid4())
+    row.update(project_id=pid, id=request or uuid4())
     validate(row)
     env = db.execute(
         "SELECT definition FROM environments WHERE project_id=%s AND name=%s", (pid, row["environment"])
@@ -214,7 +214,7 @@ def operation(store, op, pid, data):
         if op == "infra.tf_run_log":
             return _log(db, pid, data)
         if op == "infra.tf_plan":
-            result = _queue(store, db, pid, data)
+            result = queue_run(store, db, pid, data)
         elif op == "infra.tf_approve":
             result = db.execute(
                 """UPDATE tf_runs r SET status='APPROVED',updated=now(),events=events||' > APPROVED'
@@ -433,7 +433,7 @@ def outputs(svc, data):
         }
 
 
-def finish(store, backend, data):
+def finish(store, backend, data, svc=None):
     with store.state_connection() as db:
         db.row_factory = dict_row
         row = _running(db, data)
@@ -458,6 +458,14 @@ def finish(store, backend, data):
             transition(db, row, failed, phase + "_FAILED")
             return {}
         if status == "CONFIGURING":
+            if svc is not None and row["hosts"]:
+                try:
+                    count = svc.publish_configured(row["project_id"], row["environment"], json.loads(row["hosts"]))
+                except (RuntimeError, ValueError, PermissionError, KeyError):
+                    note(db, row["id"], "SYNC", ["Core sync failed. Check project access and retry synchronization."])
+                    transition(db, row, "CONFIGURE_FAILED", "SYNC_FAILED")
+                    return {}
+                note(db, row["id"], "SYNC", [f"Published {count} compute nodes to Core"])
             transition(db, row, "CONFIGURED", "CONFIGURED")
             return {}
         if status == "APPLYING":
@@ -506,7 +514,7 @@ def install(app, svc):
         if action == "claim":
             return claim(store, backend)
         if action == "finish":
-            return finish(store, backend, data)
+            return finish(store, backend, data, svc)
         if action == "outputs":
             return outputs(svc, data)
         if action == "log":

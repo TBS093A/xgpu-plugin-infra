@@ -11,6 +11,7 @@ from xgpu_infra.runs import TEMPLATE_DDL
 from xgpu_infra.store import ALLOCATION_DDL, SqlInventoryStore
 from xgpu_infra.tfstate import DDL as STATE_DDL
 from xgpu_infra.vault import VAULT_DDL
+from xgpu_infra.workspace import DDL as WORKSPACE_DDL
 
 _MIGRATIONS = (
     """
@@ -50,6 +51,7 @@ _MIGRATIONS = (
     RUN_DDL,
     TEMPLATE_DDL,
     SETTINGS_DDL,
+    WORKSPACE_DDL,
 )
 
 

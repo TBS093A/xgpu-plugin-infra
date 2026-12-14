@@ -107,8 +107,6 @@ def test_operations_are_declared_sync_like_they_run_and_the_ui_offers_the_mode_c
     manifest = load_manifest()
     modes = {op["name"]: op["mode"] for op in manifest["operations"]}
     assert set(modes.values()) == {"sync"}  # every handler answers in the request; none calls back
-    page = next(p for p in manifest["ui"]["sections"][0]["pages"] if p["id"] == "machines")
-    table = next(node for node in page["layout"] if node["type"] == "operation_table")
-    assert {"infra.change_management_mode", "infra.destroy_machine"} <= {
-        a["operation"] for a in table["props"]["row_actions"]
-    }
+    page = next(p for p in manifest["ui"]["sections"][0]["pages"] if p["id"] == "overview")
+    actions = page["layout"][0]["props"]["actions"]
+    assert {"infra.change_management_mode", "infra.destroy_machine"} <= {a["operation"] for a in actions}

@@ -1,37 +1,42 @@
 {
   "id": "settings",
-  "label": "Cloud settings",
-  "icon": "fa-key",
-  "lead": "Store a verified, read-only connection per project (revision 0 for new, current to rotate), then refresh the catalog. Set the Kubespray release for clusters below.",
+  "label": "Settings",
+  "icon": "fa-gear",
+  "lead": "Manage encrypted cloud connections and the Kubernetes installer for this project.",
   "layout": [
     {
-      "type": "operation_table",
+      "type": "stack",
       "props": {
-        "title": "Credential revisions",
-        "operation": "infra.list_profiles",
+        "view": "settings",
+        "hierarchy": true,
+        "integrations": [
+          "xgpu-harness",
+          "xgpu-artex"
+        ],
+        "operation": "infra.workspace_ui",
+        "operations": [
+          "infra.list_profiles",
+          "infra.releases",
+          "infra.get_runner_settings"
+        ],
+        "actions": [
+          {
+            "operation": "infra.refresh_catalog"
+          },
+          {
+            "operation": "infra.save_runner_settings"
+          }
+        ],
         "input": {
           "project_id": "{{project_id}}"
         },
-        "items": "items",
-        "row_key": "profile",
-        "columns": [
-          {
-            "key": "profile"
-          },
-          {
-            "key": "provider"
-          },
-          {
-            "key": "location"
-          },
-          {
-            "key": "credential_revision"
-          }
-        ],
-        "empty": "No profiles. Add a connection below.",
-        "row_actions": [],
-        "actions": []
-      }
+        "frame": {
+          "title": "Settings",
+          "height": 390,
+          "version": 2
+        }
+      },
+      "children": []
     },
     {
       "type": "operation_form",
@@ -51,12 +56,6 @@
             {
               "name": "location",
               "label": "Region or zone"
-            },
-            {
-              "name": "revision",
-              "label": "Current revision",
-              "type": "number",
-              "default": 0
             }
           ],
           "variants": {
@@ -163,26 +162,17 @@
           },
           "messages": {
             "project": "Choose a project to manage credentials.",
-            "success": "Credentials verified and saved.",
-            "error": "Could not verify or save. Check the region, credentials, permissions and current revision."
+            "success": "Connection verified. Refresh the catalog to use the latest instance types.",
+            "error": "Could not save this connection. Refresh the page and check the profile, region and credentials."
+          },
+          "lookup": {
+            "operation": "infra.list_profiles",
+            "key": "profile",
+            "identity": "name",
+            "revision": "credential_revision",
+            "field": "revision"
           }
         }
-      }
-    },
-    {
-      "type": "operation_form",
-      "props": {
-        "operation": "infra.get_runner_settings",
-        "title": "Runner settings",
-        "submit_label": "SHOW"
-      }
-    },
-    {
-      "type": "operation_form",
-      "props": {
-        "operation": "infra.save_runner_settings",
-        "title": "Kubespray release",
-        "submit_label": "SAVE"
       }
     }
   ]

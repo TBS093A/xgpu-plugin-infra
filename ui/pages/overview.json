@@ -1,0 +1,57 @@
+{
+  "id": "overview",
+  "label": "Overview",
+  "icon": "fa-network-wired",
+  "lead": "Select an environment to inspect its topology, edit capacity or maintain hosts.",
+  "layout": [
+    {
+      "type": "stack",
+      "props": {
+        "view": "overview",
+        "hierarchy": true,
+        "integrations": [
+          "xgpu-harness",
+          "xgpu-artex"
+        ],
+        "operation": "infra.workspace_ui",
+        "operations": [
+          "infra.workspace",
+          "infra.tf_runs",
+          "infra.tf_run_log",
+          "infra.list_templates",
+          "infra.list_profiles",
+          "infra.list_server_types",
+          "infra.sources",
+          "infra.get_runner_settings"
+        ],
+        "actions": [
+          {
+            "operation": "infra.launch"
+          },
+          {
+            "operation": "infra.tf_approve"
+          },
+          {
+            "operation": "infra.refresh_catalog"
+          },
+          {
+            "operation": "infra.change_management_mode"
+          },
+          {
+            "operation": "infra.destroy_machine"
+          }
+        ],
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "frame": {
+          "title": "Overview",
+          "height": 865,
+          "version": 2
+        },
+        "scopeOperation": "infra.workspace"
+      },
+      "children": []
+    }
+  ]
+}

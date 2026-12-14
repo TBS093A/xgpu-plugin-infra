@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1090,7 +1090,7 @@
       "summary": "Execute the reviewed Terraform plan including any deletions",
       "mode": "sync",
       "mutating": true,
-      "idempotent": false,
+      "idempotent": true,
       "required_scopes": [
         "infra:cloud-write"
       ],
@@ -1212,7 +1212,7 @@
       "summary": "Change the Kubespray release clusters of this project are installed and upgraded with",
       "mode": "sync",
       "mutating": true,
-      "idempotent": false,
+      "idempotent": true,
       "required_scopes": [
         "infra:cloud-write"
       ],
@@ -1231,6 +1231,251 @@
       "output_schema": {
         "type": "object"
       }
+    },
+    {
+      "name": "infra.workspace_ui",
+      "summary": "Infrastructure workspace",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "script": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "infra.workspace",
+      "summary": "Project topology and recent activity",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.billing",
+      "summary": "Monthly costs and imported provider totals",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.sources",
+      "summary": "Approved Git sources for this project",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.releases",
+      "summary": "Stable Kubespray releases from GitHub",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.launch",
+      "summary": "Save changes and queue this plan, or run the selected maintenance action",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "title": "Environment",
+            "description": "Lowercase letters, digits and hyphens. Use a unique name within this project."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "vps",
+              "kubespray"
+            ]
+          },
+          "consumer": {
+            "type": "string",
+            "enum": [
+              "unassigned",
+              "core",
+              "harness",
+              "artex"
+            ]
+          },
+          "sku": {
+            "type": "string",
+            "title": "VPS or worker SKU"
+          },
+          "count": {
+            "type": "integer",
+            "default": 1,
+            "minimum": 1,
+            "maximum": 1000,
+            "title": "VPS or worker count"
+          },
+          "image": {
+            "type": "string",
+            "title": "Linux image reference"
+          },
+          "control_plane_sku": {
+            "type": "string",
+            "description": "Required for Kubespray. Choose a SKU from the same profile."
+          },
+          "control_plane_count": {
+            "type": "integer",
+            "default": 0,
+            "description": "Use 0 for VPS or 1, 3 or 5 for Kubespray."
+          },
+          "revision": {
+            "type": "integer",
+            "default": 0,
+            "description": "Use 0 to create. Updates require the current revision."
+          },
+          "environment": {
+            "type": "string"
+          },
+          "stack": {
+            "type": "string",
+            "default": "main"
+          },
+          "template": {
+            "type": "string",
+            "description": "Plugin template; empty: the environment's only fit"
+          },
+          "repo": {
+            "type": "string",
+            "description": "Git source instead of a template"
+          },
+          "branch": {
+            "type": "string",
+            "default": "main"
+          },
+          "directory": {
+            "type": "string",
+            "default": "."
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "destroy",
+              "drift",
+              "configure"
+            ],
+            "default": "plan"
+          },
+          "request": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "intent",
+          "request"
+        ]
+      }
+    },
+    {
+      "name": "infra.import_charges",
+      "summary": "Import monthly statement totals and replace matching rows",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "statement": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "statement"
+        ]
+      }
+    },
+    {
+      "name": "infra.aws_charges",
+      "summary": "Refresh tagged UnblendedCost from AWS Cost Explorer for one environment and month",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "month": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "month"
+        ]
+      }
     }
   ],
   "ui": {
@@ -1241,39 +1486,196 @@
         "label": "Infrastructure",
         "pages": [
           {
-            "id": "settings",
-            "label": "Cloud settings",
-            "icon": "fa-key",
-            "lead": "Store a verified, read-only connection per project (revision 0 for new, current to rotate), then refresh the catalog. Set the Kubespray release for clusters below.",
+            "id": "overview",
+            "label": "Overview",
+            "icon": "fa-network-wired",
+            "lead": "Select an environment to inspect its topology, edit capacity or maintain hosts.",
             "layout": [
               {
-                "type": "operation_table",
+                "type": "stack",
                 "props": {
-                  "title": "Credential revisions",
-                  "operation": "infra.list_profiles",
+                  "view": "overview",
+                  "hierarchy": true,
+                  "integrations": [
+                    "xgpu-harness",
+                    "xgpu-artex"
+                  ],
+                  "operation": "infra.workspace_ui",
+                  "operations": [
+                    "infra.workspace",
+                    "infra.tf_runs",
+                    "infra.tf_run_log",
+                    "infra.list_templates",
+                    "infra.list_profiles",
+                    "infra.list_server_types",
+                    "infra.sources",
+                    "infra.get_runner_settings"
+                  ],
+                  "actions": [
+                    {
+                      "operation": "infra.launch"
+                    },
+                    {
+                      "operation": "infra.tf_approve"
+                    },
+                    {
+                      "operation": "infra.refresh_catalog"
+                    },
+                    {
+                      "operation": "infra.change_management_mode"
+                    },
+                    {
+                      "operation": "infra.destroy_machine"
+                    }
+                  ],
                   "input": {
                     "project_id": "{{project_id}}"
                   },
-                  "items": "items",
-                  "row_key": "profile",
-                  "columns": [
+                  "frame": {
+                    "title": "Overview",
+                    "height": 865,
+                    "version": 2,
+                    "sha256": "sde/XhtZTtNlYl5G3aoiLeOXGL955Tl8XNVVR9j4Aaw="
+                  },
+                  "scopeOperation": "infra.workspace"
+                },
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "create",
+            "label": "Create infrastructure",
+            "icon": "fa-layer-group",
+            "lead": "Choose a source and size your deployment before reviewing the Terraform plan.",
+            "layout": [
+              {
+                "type": "stack",
+                "props": {
+                  "view": "create",
+                  "hierarchy": true,
+                  "integrations": [
+                    "xgpu-harness",
+                    "xgpu-artex"
+                  ],
+                  "operation": "infra.workspace_ui",
+                  "operations": [
+                    "infra.workspace",
+                    "infra.tf_runs",
+                    "infra.tf_run_log",
+                    "infra.list_templates",
+                    "infra.list_profiles",
+                    "infra.list_server_types",
+                    "infra.sources",
+                    "infra.get_runner_settings"
+                  ],
+                  "actions": [
                     {
-                      "key": "profile"
+                      "operation": "infra.launch"
                     },
                     {
-                      "key": "provider"
+                      "operation": "infra.tf_approve"
                     },
                     {
-                      "key": "location"
-                    },
-                    {
-                      "key": "credential_revision"
+                      "operation": "infra.refresh_catalog"
                     }
                   ],
-                  "empty": "No profiles. Add a connection below.",
-                  "row_actions": [],
-                  "actions": []
-                }
+                  "input": {
+                    "project_id": "{{project_id}}"
+                  },
+                  "frame": {
+                    "title": "Create infrastructure",
+                    "height": 955,
+                    "version": 2,
+                    "sha256": "sde/XhtZTtNlYl5G3aoiLeOXGL955Tl8XNVVR9j4Aaw="
+                  }
+                },
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "billing",
+            "label": "Billing",
+            "icon": "fa-coins",
+            "lead": "Compare provider charges and estimated compute costs across the selected scope.",
+            "layout": [
+              {
+                "type": "stack",
+                "props": {
+                  "view": "billing",
+                  "hierarchy": true,
+                  "integrations": [
+                    "xgpu-harness",
+                    "xgpu-artex"
+                  ],
+                  "operation": "infra.workspace_ui",
+                  "operations": [
+                    "infra.billing"
+                  ],
+                  "actions": [
+                    {
+                      "operation": "infra.import_charges"
+                    },
+                    {
+                      "operation": "infra.aws_charges"
+                    }
+                  ],
+                  "input": {
+                    "project_id": "{{project_id}}"
+                  },
+                  "frame": {
+                    "title": "Billing",
+                    "height": 750,
+                    "version": 2,
+                    "sha256": "sde/XhtZTtNlYl5G3aoiLeOXGL955Tl8XNVVR9j4Aaw="
+                  },
+                  "scopeOperation": "infra.billing"
+                },
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "settings",
+            "label": "Settings",
+            "icon": "fa-gear",
+            "lead": "Manage encrypted cloud connections and the Kubernetes installer for this project.",
+            "layout": [
+              {
+                "type": "stack",
+                "props": {
+                  "view": "settings",
+                  "hierarchy": true,
+                  "integrations": [
+                    "xgpu-harness",
+                    "xgpu-artex"
+                  ],
+                  "operation": "infra.workspace_ui",
+                  "operations": [
+                    "infra.list_profiles",
+                    "infra.releases",
+                    "infra.get_runner_settings"
+                  ],
+                  "actions": [
+                    {
+                      "operation": "infra.refresh_catalog"
+                    },
+                    {
+                      "operation": "infra.save_runner_settings"
+                    }
+                  ],
+                  "input": {
+                    "project_id": "{{project_id}}"
+                  },
+                  "frame": {
+                    "title": "Settings",
+                    "height": 390,
+                    "version": 2,
+                    "sha256": "sde/XhtZTtNlYl5G3aoiLeOXGL955Tl8XNVVR9j4Aaw="
+                  }
+                },
+                "children": []
               },
               {
                 "type": "operation_form",
@@ -1293,12 +1695,6 @@
                       {
                         "name": "location",
                         "label": "Region or zone"
-                      },
-                      {
-                        "name": "revision",
-                        "label": "Current revision",
-                        "type": "number",
-                        "default": 0
                       }
                     ],
                     "variants": {
@@ -1405,1064 +1801,18 @@
                     },
                     "messages": {
                       "project": "Choose a project to manage credentials.",
-                      "success": "Credentials verified and saved.",
-                      "error": "Could not verify or save. Check the region, credentials, permissions and current revision."
-                    }
-                  }
-                }
-              },
-              {
-                "type": "operation_form",
-                "props": {
-                  "operation": "infra.get_runner_settings",
-                  "title": "Runner settings",
-                  "submit_label": "SHOW"
-                }
-              },
-              {
-                "type": "operation_form",
-                "props": {
-                  "operation": "infra.save_runner_settings",
-                  "title": "Kubespray release",
-                  "submit_label": "SAVE"
-                }
-              }
-            ]
-          },
-          {
-            "id": "prices",
-            "label": "Public prices",
-            "icon": "fa-tags",
-            "lead": "Linux compute for 730 hours. Prices sorted within currency. Hardware filters omit unknown specifications. Stock and account limits require a connected profile.",
-            "layout": [
-              {
-                "type": "stack",
-                "props": {
-                  "operation": "infra.prices_ui",
-                  "operations": [
-                    "infra.public_offers"
-                  ],
-                  "frame": {
-                    "version": 1,
-                    "height": 1030,
-                    "title": "Compare public cloud offers",
-                    "sha256": "ZUCj9lLcUjH8u4RFBwuSx1q25yd989eI9bzn5jeX1fI="
-                  }
-                },
-                "children": [
-                  {
-                    "type": "operation_table",
-                    "props": {
-                      "title": "Public offers",
-                      "operation": "infra.public_offers",
-                      "filters": true,
-                      "input": {},
-                      "items": "items",
-                      "row_key": "key",
-                      "columns": [
-                        {
-                          "key": "provider",
-                          "label": "Provider"
-                        },
-                        {
-                          "key": "rate_market",
-                          "label": "Market"
-                        },
-                        {
-                          "key": "sku",
-                          "label": "SKU"
-                        },
-                        {
-                          "key": "vcpus",
-                          "label": "vCPU"
-                        },
-                        {
-                          "key": "ram_mib",
-                          "label": "RAM MiB"
-                        },
-                        {
-                          "key": "gpu_count",
-                          "label": "GPU"
-                        },
-                        {
-                          "key": "currency",
-                          "label": "Currency"
-                        },
-                        {
-                          "key": "hourly_net",
-                          "label": "Hourly"
-                        },
-                        {
-                          "key": "monthly_net",
-                          "label": "Monthly"
-                        },
-                        {
-                          "key": "rate_as_of",
-                          "label": "Checked",
-                          "format": "ago"
-                        },
-                        {
-                          "key": "freshness",
-                          "label": "Data",
-                          "format": "badge"
-                        }
-                      ],
-                      "empty": "No matching prices. Try fewer filters.",
-                      "actions": [],
-                      "row_actions": [],
-                      "refresh_seconds": 300
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "id": "cloud",
-            "label": "Cloud catalog",
-            "icon": "fa-cloud",
-            "lead": "Compare saved offers by currency. Available means confirmed at last refresh. Listed and Unknown do not guarantee capacity. RAM filters use GiB.",
-            "layout": [
-              {
-                "type": "stack",
-                "props": {
-                  "operation": "infra.cloud_ui",
-                  "operations": [
-                    "infra.list_profiles"
-                  ],
-                  "actions": [
-                    {
-                      "operation": "infra.refresh_catalog"
+                      "success": "Connection verified. Refresh the catalog to use the latest instance types.",
+                      "error": "Could not save this connection. Refresh the page and check the profile, region and credentials."
                     },
-                    {
-                      "operation": "infra.disconnect_profile"
-                    }
-                  ],
-                  "frame": {
-                    "version": 2,
-                    "height": 348,
-                    "title": "Project cloud connections",
-                    "sha256": "/WkD5y8Cs9KqNhA3OMrdBlo9ykHOnUbgm3Z0nNezJTc="
-                  }
-                },
-                "children": [
-                  {
-                    "type": "operation_table",
-                    "props": {
-                      "title": "Project cloud connections",
+                    "lookup": {
                       "operation": "infra.list_profiles",
-                      "input": {
-                        "project_id": "{{project_id}}"
-                      },
-                      "items": "items",
-                      "row_key": "profile",
-                      "columns": [
-                        {
-                          "key": "profile"
-                        },
-                        {
-                          "key": "provider",
-                          "format": "badge"
-                        },
-                        {
-                          "key": "location"
-                        },
-                        {
-                          "key": "status"
-                        },
-                        {
-                          "key": "type_count",
-                          "label": "Types"
-                        },
-                        {
-                          "key": "refreshed_at",
-                          "label": "Last refresh",
-                          "format": "ago"
-                        }
-                      ],
-                      "empty": "No connections yet. Add a profile in Cloud settings.",
-                      "row_actions": [
-                        {
-                          "operation": "infra.refresh_catalog",
-                          "label": "Connect / refresh",
-                          "input": {
-                            "profile": "{{row.profile}}"
-                          }
-                        },
-                        {
-                          "operation": "infra.disconnect_profile",
-                          "label": "Clear catalog",
-                          "input": {
-                            "profile": "{{row.profile}}"
-                          }
-                        }
-                      ],
-                      "actions": []
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Project offers",
-                  "operation": "infra.compare_offers",
-                  "filters": true,
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "key",
-                  "columns": [
-                    {
                       "key": "profile",
-                      "label": "Profile"
-                    },
-                    {
-                      "key": "provider",
-                      "label": "Cloud"
-                    },
-                    {
-                      "key": "location",
-                      "label": "Region"
-                    },
-                    {
-                      "key": "name",
-                      "label": "Type"
-                    },
-                    {
-                      "key": "vcpus",
-                      "label": "vCPU"
-                    },
-                    {
-                      "key": "ram_mib",
-                      "label": "RAM MiB"
-                    },
-                    {
-                      "key": "gpu_count",
-                      "label": "GPU"
-                    },
-                    {
-                      "key": "gpu_model",
-                      "label": "Model"
-                    },
-                    {
-                      "key": "availability",
-                      "label": "Availability"
-                    },
-                    {
-                      "key": "currency",
-                      "label": "Currency"
-                    },
-                    {
-                      "key": "hourly_net",
-                      "label": "Hourly"
-                    },
-                    {
-                      "key": "monthly_net",
-                      "label": "Monthly"
-                    },
-                    {
-                      "key": "refreshed_at",
-                      "label": "Checked"
-                    },
-                    {
-                      "key": "freshness",
-                      "label": "Data",
-                      "format": "badge"
-                    },
-                    {
-                      "key": "rate_as_of",
-                      "label": "Rate checked"
-                    }
-                  ],
-                  "empty": "Refresh the catalog or relax the filters.",
-                  "actions": [],
-                  "row_actions": [
-                    {
-                      "operation": "infra.save_environment",
-                      "label": "Define environment",
-                      "form": true,
-                      "input": {
-                        "profile": "{{row.profile}}",
-                        "sku": "{{row.sku}}"
-                      }
-                    }
-                  ],
-                  "refresh_seconds": 300
-                }
-              }
-            ]
-          },
-          {
-            "id": "capacity",
-            "label": "Regions & quotas",
-            "icon": "fa-globe",
-            "lead": "Enter a connected profile to query its provider. Discovery does not grant access. Quotas are not stock. Blank usage means unavailable. Hetzner limits require its console.",
-            "layout": [
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Regions and zones",
-                  "operation": "infra.provider_regions",
-                  "filters": true,
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "key",
-                  "columns": [
-                    {
-                      "key": "provider",
-                      "label": "Cloud"
-                    },
-                    {
-                      "key": "location",
-                      "label": "Region / zone"
-                    },
-                    {
-                      "key": "label",
-                      "label": "Name or status"
-                    },
-                    {
-                      "key": "country",
-                      "label": "Country"
-                    },
-                    {
-                      "key": "checked_at",
-                      "label": "Checked"
-                    }
-                  ],
-                  "empty": "Enter a profile from Cloud settings.",
-                  "actions": [],
-                  "row_actions": []
-                }
-              },
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Compute quotas",
-                  "operation": "infra.account_limits",
-                  "filters": true,
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "key",
-                  "columns": [
-                    {
-                      "key": "provider",
-                      "label": "Cloud"
-                    },
-                    {
-                      "key": "location",
-                      "label": "Region"
-                    },
-                    {
-                      "key": "metric",
-                      "label": "Quota"
-                    },
-                    {
-                      "key": "limit",
-                      "label": "Limit"
-                    },
-                    {
-                      "key": "used",
-                      "label": "Used"
-                    },
-                    {
-                      "key": "remaining",
-                      "label": "Remaining"
-                    },
-                    {
-                      "key": "checked_at",
-                      "label": "Checked"
-                    }
-                  ],
-                  "empty": "Enter a profile to inspect limits.",
-                  "actions": [],
-                  "row_actions": []
-                }
-              }
-            ]
-          },
-          {
-            "id": "environments",
-            "label": "Environments",
-            "icon": "fa-layer-group",
-            "lead": "Plan a VPS fleet or a Kubespray cluster from the project catalog. Saved compute rates only. Public rates assume 730 h/month. Excludes unpriced resources, tax, storage and network.",
-            "layout": [
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Estimated monthly compute cost by currency",
-                  "operation": "infra.estimate_costs",
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "currency",
-                  "columns": [
-                    {
-                      "key": "currency"
-                    },
-                    {
-                      "key": "environments"
-                    },
-                    {
-                      "key": "nodes"
-                    },
-                    {
-                      "key": "monthly_net",
-                      "label": "Monthly net"
-                    }
-                  ],
-                  "empty": "Save an environment to estimate compute costs.",
-                  "row_actions": [],
-                  "actions": []
-                }
-              },
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Project environments",
-                  "operation": "infra.list_environments",
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "name",
-                  "columns": [
-                    {
-                      "key": "currency"
-                    },
-                    {
-                      "key": "monthly_net",
-                      "label": "Saved monthly"
-                    },
-                    {
-                      "key": "current_monthly",
-                      "label": "Current monthly"
-                    },
-                    {
-                      "key": "checked_at",
-                      "label": "Price checked",
-                      "format": "ago"
-                    },
-                    {
-                      "key": "name"
-                    },
-                    {
-                      "key": "kind",
-                      "format": "badge"
-                    },
-                    {
-                      "key": "profile"
-                    },
-                    {
-                      "key": "location"
-                    },
-                    {
-                      "key": "consumer"
-                    },
-                    {
-                      "key": "nodes"
-                    },
-                    {
-                      "key": "vcpus",
-                      "label": "vCPUs"
-                    },
-                    {
-                      "key": "ram_mib",
-                      "label": "RAM MiB"
-                    },
-                    {
-                      "key": "revision",
-                      "label": "Rev."
-                    }
-                  ],
-                  "empty": "Choose a server type in Cloud catalog to create your first environment.",
-                  "row_actions": [
-                    {
-                      "operation": "infra.save_environment",
-                      "label": "Edit",
-                      "form": true,
-                      "input": {
-                        "profile": "{{row.profile}}",
-                        "name": "{{row.name}}",
-                        "kind": "{{row.kind}}",
-                        "consumer": "{{row.consumer}}",
-                        "sku": "{{row.sku}}",
-                        "count": "{{row.count}}",
-                        "image": "{{row.image}}",
-                        "control_plane_sku": "{{row.control_plane_sku}}",
-                        "control_plane_count": "{{row.control_plane_count}}",
-                        "revision": "{{row.revision}}"
-                      }
-                    }
-                  ],
-                  "actions": [
-                    {
-                      "operation": "infra.save_environment",
-                      "label": "New environment",
-                      "form": true,
-                      "input": {}
-                    }
-                  ]
-                }
-              }
-            ]
-          },
-          {
-            "id": "terraform",
-            "label": "Terraform",
-            "icon": "fa-database",
-            "lead": "Plan an environment from a template or trusted Git source, review, then approve. Destroy deletes resources, drift is read only, Configure hosts reruns Ansible/Kubespray.",
-            "layout": [
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Terraform runs",
-                  "operation": "infra.tf_runs",
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "id",
-                  "columns": [
-                    {
-                      "key": "created"
-                    },
-                    {
-                      "key": "environment"
-                    },
-                    {
-                      "key": "template"
-                    },
-                    {
-                      "key": "stack"
-                    },
-                    {
-                      "key": "intent"
-                    },
-                    {
-                      "key": "status"
-                    },
-                    {
-                      "key": "preview"
-                    },
-                    {
-                      "key": "events"
-                    },
-                    {
-                      "key": "repo"
-                    },
-                    {
-                      "key": "branch"
-                    },
-                    {
-                      "key": "directory"
-                    },
-                    {
-                      "key": "sha"
-                    },
-                    {
-                      "key": "digest"
-                    },
-                    {
-                      "key": "expires"
-                    }
-                  ],
-                  "empty": "Queue a plan from a template or a trusted Git source.",
-                  "actions": [
-                    {
-                      "operation": "infra.tf_plan",
-                      "label": "New plan",
-                      "form": true,
-                      "input": {}
-                    }
-                  ],
-                  "row_actions": [
-                    {
-                      "operation": "infra.tf_plan",
-                      "label": "Run again",
-                      "form": true,
-                      "input": {
-                        "environment": "{{row.environment}}",
-                        "stack": "{{row.stack}}",
-                        "repo": "{{row.repo}}",
-                        "branch": "{{row.branch}}",
-                        "directory": "{{row.directory}}",
-                        "intent": "{{row.intent}}",
-                        "template": "{{row.template}}"
-                      }
-                    },
-                    {
-                      "operation": "infra.tf_plan",
-                      "label": "Configure hosts",
-                      "confirm": "Run the Ansible bootstrap (and Kubespray for clusters) on this stack's hosts again?",
-                      "input": {
-                        "environment": "{{row.environment}}",
-                        "stack": "{{row.stack}}",
-                        "template": "{{row.template}}",
-                        "intent": "configure"
-                      }
-                    },
-                    {
-                      "operation": "infra.tf_approve",
-                      "label": "Approve and execute",
-                      "confirm": "Execute this saved plan, including all listed deletions? Only REVIEW plans can run.",
-                      "input": {
-                        "id": "{{row.id}}",
-                        "digest": "{{row.digest}}",
-                        "intent": "{{row.intent}}"
-                      }
-                    }
-                  ]
-                }
-              },
-              {
-                "type": "operation_form",
-                "props": {
-                  "operation": "infra.tf_run_log",
-                  "title": "Run log",
-                  "submit_label": "SHOW"
-                }
-              },
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Templates",
-                  "operation": "infra.list_templates",
-                  "input": {},
-                  "items": "items",
-                  "row_key": "id",
-                  "columns": [
-                    {
-                      "key": "id"
-                    },
-                    {
-                      "key": "name"
-                    },
-                    {
-                      "key": "provider"
-                    },
-                    {
-                      "key": "kind"
-                    },
-                    {
-                      "key": "stages"
-                    },
-                    {
-                      "key": "image_hint"
-                    },
-                    {
-                      "key": "description"
-                    }
-                  ],
-                  "empty": "No templates in this build.",
-                  "actions": [],
-                  "row_actions": [
-                    {
-                      "operation": "infra.tf_plan",
-                      "label": "Plan an environment",
-                      "form": true,
-                      "input": {
-                        "template": "{{row.id}}",
-                        "intent": "plan",
-                        "stack": "main"
-                      }
-                    }
-                  ]
-                }
-              },
-              {
-                "type": "operation_form",
-                "props": {
-                  "operation": "infra.list_templates",
-                  "title": "Template files",
-                  "submit_label": "SHOW"
-                }
-              },
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Stacks",
-                  "operation": "infra.list_states",
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "key",
-                  "columns": [
-                    {
-                      "key": "environment"
-                    },
-                    {
-                      "key": "stack"
-                    },
-                    {
-                      "key": "status"
-                    },
-                    {
-                      "key": "serial"
-                    },
-                    {
-                      "key": "acquired"
-                    }
-                  ],
-                  "empty": "No Terraform records in this project.",
-                  "actions": [],
-                  "row_actions": []
-                }
-              },
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Latest 100 revisions",
-                  "operation": "infra.state_history",
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "key",
-                  "columns": [
-                    {
-                      "key": "environment"
-                    },
-                    {
-                      "key": "stack"
-                    },
-                    {
-                      "key": "serial"
-                    },
-                    {
-                      "key": "created"
-                    },
-                    {
-                      "key": "restored_from"
-                    }
-                  ],
-                  "empty": "No Terraform records in this project.",
-                  "actions": [],
-                  "row_actions": []
-                }
-              }
-            ]
-          },
-          {
-            "id": "machines",
-            "label": "Machines",
-            "icon": "fa-server",
-            "lead": "Assign a machine to Core training, Harness or Artex. Use Project machines to add hosts to a project. Sync publishes Core assignments only.",
-            "layout": [
-              {
-                "type": "grid",
-                "props": {
-                  "columns": 3
-                },
-                "children": [
-                  {
-                    "type": "stat",
-                    "props": {
-                      "operation": "infra.list_machines",
-                      "path": "items.length",
-                      "label": "Machines",
-                      "hint": "across all sites"
-                    }
-                  },
-                  {
-                    "type": "stat",
-                    "props": {
-                      "operation": "infra.list_machines",
-                      "path": "site_count",
-                      "label": "Sites",
-                      "hint": "with discovered hosts"
-                    }
-                  },
-                  {
-                    "type": "stat",
-                    "props": {
-                      "operation": "infra.list_machines",
-                      "path": "online_count",
-                      "label": "Online",
-                      "hint": "at last observation"
+                      "identity": "name",
+                      "revision": "credential_revision",
+                      "field": "revision"
                     }
                   }
-                ]
-              },
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Inventory",
-                  "operation": "infra.list_machines",
-                  "items": "items",
-                  "row_key": "external_uid",
-                  "columns": [
-                    {
-                      "key": "name"
-                    },
-                    {
-                      "key": "site",
-                      "format": "badge"
-                    },
-                    {
-                      "key": "consumer",
-                      "label": "Assigned to",
-                      "format": "badge"
-                    },
-                    {
-                      "key": "owner_project_id",
-                      "label": "Project"
-                    },
-                    {
-                      "key": "online",
-                      "format": "bool"
-                    },
-                    {
-                      "key": "core_server_id",
-                      "label": "Core ID"
-                    },
-                    {
-                      "key": "last_synced_at",
-                      "label": "Synced",
-                      "format": "ago"
-                    },
-                    {
-                      "key": "address",
-                      "format": "code"
-                    },
-                    {
-                      "key": "last_observed_at",
-                      "label": "Seen",
-                      "format": "ago"
-                    }
-                  ],
-                  "actions": [
-                    {
-                      "operation": "infra.sync_inventory",
-                      "label": "Sync Core",
-                      "icon": "fa-arrows-rotate"
-                    },
-                    {
-                      "operation": "infra.import_host",
-                      "label": "Import host",
-                      "icon": "fa-plus"
-                    }
-                  ],
-                  "row_actions": [
-                    {
-                      "operation": "infra.allocate_machine",
-                      "label": "Assign / release",
-                      "form": true,
-                      "input": {
-                        "external_uid": "{{row.external_uid}}",
-                        "consumer": "{{row.consumer}}",
-                        "resource_version": "{{row.resource_version}}"
-                      }
-                    },
-                    {
-                      "operation": "infra.import_host",
-                      "label": "Edit",
-                      "form": true,
-                      "input": {
-                        "external_uid": "{{row.external_uid}}",
-                        "site": "{{row.site}}",
-                        "name": "{{row.name}}",
-                        "management_mode": "{{row.management_mode}}",
-                        "address": "{{row.address}}",
-                        "online": "{{row.online}}",
-                        "ram": "{{row.ram}}",
-                        "gpu": "{{row.gpu}}",
-                        "cpu": "{{row.cpu}}"
-                      }
-                    },
-                    {
-                      "operation": "infra.change_management_mode",
-                      "label": "Change mode",
-                      "form": true,
-                      "input": {
-                        "external_uid": "{{row.external_uid}}",
-                        "management_mode": "{{row.management_mode}}"
-                      }
-                    },
-                    {
-                      "operation": "infra.destroy_machine",
-                      "label": "Retire",
-                      "confirm": true,
-                      "input": {
-                        "external_uid": "{{row.external_uid}}"
-                      }
-                    }
-                  ],
-                  "empty": "Import a host to start tracking machines."
                 }
-              },
-              {
-                "type": "operation_history",
-                "props": {
-                  "title": "Recent infrastructure operations",
-                  "operations": [
-                    "infra.allocate_machine",
-                    "infra.sync_inventory",
-                    "infra.import_host",
-                    "infra.change_management_mode",
-                    "infra.destroy_machine"
-                  ]
-                }
-              }
-            ]
-          },
-          {
-            "id": "project-machines",
-            "label": "Project machines",
-            "icon": "fa-layer-group",
-            "lead": "Add hosts to a Core project here. Use Machines to change assignments. Harness and Artex can only discover their own hosts in the selected project.",
-            "layout": [
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Project inventory",
-                  "operation": "infra.list_machines",
-                  "input": {
-                    "project_id": "{{project_id}}"
-                  },
-                  "items": "items",
-                  "row_key": "external_uid",
-                  "columns": [
-                    {
-                      "key": "name"
-                    },
-                    {
-                      "key": "site"
-                    },
-                    {
-                      "key": "consumer",
-                      "format": "badge"
-                    },
-                    {
-                      "key": "online",
-                      "format": "bool"
-                    },
-                    {
-                      "key": "management_mode"
-                    }
-                  ],
-                  "actions": [
-                    {
-                      "operation": "infra.import_host",
-                      "label": "Add project host",
-                      "form": true,
-                      "icon": "fa-plus"
-                    }
-                  ],
-                  "empty": "No machines in this project."
-                }
-              }
-            ]
-          },
-          {
-            "id": "sites",
-            "label": "Sites",
-            "icon": "fa-building",
-            "lead": "Create a site, assign hosts and sync its machines with XGPU Core.",
-            "layout": [
-              {
-                "type": "operation_table",
-                "props": {
-                  "title": "Sites",
-                  "operation": "infra.list_sites",
-                  "items": "items",
-                  "row_key": "name",
-                  "columns": [
-                    {
-                      "key": "name"
-                    },
-                    {
-                      "key": "location"
-                    },
-                    {
-                      "key": "region",
-                      "format": "badge"
-                    },
-                    {
-                      "key": "description"
-                    },
-                    {
-                      "key": "machine_count",
-                      "label": "Hosts"
-                    }
-                  ],
-                  "actions": [
-                    {
-                      "operation": "infra.register_site",
-                      "label": "Add site",
-                      "icon": "fa-plus"
-                    }
-                  ],
-                  "row_actions": [
-                    {
-                      "operation": "infra.register_site",
-                      "label": "Edit",
-                      "form": true,
-                      "input": {
-                        "name": "{{row.name}}",
-                        "location": "{{row.location}}",
-                        "region": "{{row.region}}",
-                        "description": "{{row.description}}"
-                      }
-                    },
-                    {
-                      "operation": "infra.import_host",
-                      "label": "Add host",
-                      "form": true,
-                      "input": {
-                        "site": "{{row.name}}"
-                      }
-                    },
-                    {
-                      "operation": "infra.sync_inventory",
-                      "label": "Sync Core",
-                      "confirm": "Publish Core assignments at this site? Other consumers will be skipped.",
-                      "input": {
-                        "site": "{{row.name}}"
-                      }
-                    }
-                  ],
-                  "empty": "Add a site to group your hosts."
-                }
-              }
-            ]
-          },
-          {
-            "id": "tooling",
-            "label": "Collectors & scans",
-            "icon": "fa-toolbox",
-            "lead": "Render a telemetry collector profile for a host, or scan source code in quarantine before it runs.",
-            "layout": [
-              {
-                "type": "grid",
-                "props": {
-                  "columns": 2
-                },
-                "children": [
-                  {
-                    "type": "operation_form",
-                    "props": {
-                      "operation": "infra.render_collector_profile",
-                      "title": "Collector profile",
-                      "submit_label": "RENDER"
-                    }
-                  },
-                  {
-                    "type": "operation_form",
-                    "props": {
-                      "operation": "infra.scan_source",
-                      "title": "Quarantine scan",
-                      "submit_label": "SCAN"
-                    }
-                  }
-                ]
               }
             ]
           }

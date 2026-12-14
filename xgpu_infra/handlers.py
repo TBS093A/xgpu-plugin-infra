@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from xgpu_infra import runner_settings, runs, templates, tfstate
+from xgpu_infra import charges, runner_settings, runs, templates, tfstate, workspace
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
     TargetKind,
@@ -294,6 +294,15 @@ def _templates(_ctx: CallContext, inp: TemplatesInput) -> dict[str, Any]:
     return {"items": [templates.describe(t) for t in templates.catalog().values()]}
 
 
+class StatementInput(_Input):
+    statement: str = Field(min_length=1,max_length=1024)
+
+
+class ChargeInput(_Input):
+    environment: str = Field(min_length=1,max_length=48)
+    month: str = Field(pattern=r"^\d{4}-\d{2}$")
+
+
 class SettingsInput(_Input):
     kubespray_version: str = Field(min_length=1, max_length=32)
 
@@ -381,6 +390,14 @@ OPERATIONS: dict[str, Handler] = {
     "infra.get_runner_settings": Handler(NoInput, _runner_settings(False), (), _P),
     "infra.save_runner_settings": Handler(SettingsInput, _runner_settings(True), (), Policy.SIGNED_PROJECT),
     # plugin-owned views
+    "infra.workspace_ui": Handler(NoInput, _ui_script("workspace.js")),
+    "infra.workspace": Handler(NoInput, workspace.snapshot, (), _P),
+    "infra.import_charges": Handler(StatementInput, charges.import_statement, (), Policy.SIGNED_PROJECT),
+    "infra.aws_charges": Handler(ChargeInput, charges.refresh_aws, (), Policy.SIGNED_PROJECT),
+    "infra.billing": Handler(NoInput, workspace.billing, (), _P),
+    "infra.sources": Handler(NoInput, lambda c, i: {"items": workspace.sources(c.project_id)}, (), _P),
+    "infra.launch": Handler(RawInput, workspace.submit, (), Policy.SIGNED_PROJECT),
+    "infra.releases": Handler(NoInput, lambda c, i: workspace.releases(), (), _P),
     "infra.prices_ui": Handler(NoInput, _ui_script("prices.js")),
     "infra.cloud_ui": Handler(NoInput, _ui_script("cloud.js")),
 }
