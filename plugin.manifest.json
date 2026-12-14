@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1076,9 +1076,21 @@
               "drift",
               "configure",
               "health",
-              "backup"
+              "backup",
+              "inspect_node",
+              "cordon",
+              "uncordon",
+              "drain",
+              "upgrade",
+              "stop_agent"
             ],
             "default": "plan"
+          },
+          "node_uid": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
           }
         },
         "required": [
@@ -1420,11 +1432,23 @@
               "drift",
               "configure",
               "health",
-              "backup"
+              "backup",
+              "inspect_node",
+              "cordon",
+              "uncordon",
+              "drain",
+              "upgrade",
+              "stop_agent"
             ],
             "default": "plan"
           },
           "request": {
+            "type": "string"
+          },
+          "node_uid": {
+            "type": "string"
+          },
+          "release": {
             "type": "string"
           }
         },
@@ -1594,7 +1618,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "rf50d0hxlC8a+EpRiCf6Pvzr+gFmHqD9R+UJKtTj+Ts="
+                    "sha256": "j0yJ4dplfokKMOgPscnW98A/rxUTwgX0AzZlLjI+EF0="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1647,7 +1671,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "rf50d0hxlC8a+EpRiCf6Pvzr+gFmHqD9R+UJKtTj+Ts="
+                    "sha256": "j0yJ4dplfokKMOgPscnW98A/rxUTwgX0AzZlLjI+EF0="
                   }
                 },
                 "children": []
@@ -1688,7 +1712,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "rf50d0hxlC8a+EpRiCf6Pvzr+gFmHqD9R+UJKtTj+Ts="
+                    "sha256": "j0yJ4dplfokKMOgPscnW98A/rxUTwgX0AzZlLjI+EF0="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -1735,7 +1759,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "rf50d0hxlC8a+EpRiCf6Pvzr+gFmHqD9R+UJKtTj+Ts="
+                    "sha256": "j0yJ4dplfokKMOgPscnW98A/rxUTwgX0AzZlLjI+EF0="
                   }
                 },
                 "children": []

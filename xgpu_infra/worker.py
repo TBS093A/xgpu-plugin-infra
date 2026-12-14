@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -37,6 +38,21 @@ def tree_digest(root):
     return digest.hexdigest()
 
 
+MAINTENANCE = ("health", "backup", "upgrade", "inspect_node", "cordon", "uncordon", "drain", "stop_agent")
+
+
+def removed_workers(doc):
+    prefixes = {"hcloud_server": "hcloud", "aws_instance": "aws"}
+    removed = []
+    for item in doc.get("resource_changes", []):
+        if item.get("type") not in prefixes or "delete" not in item["change"]["actions"]:
+            continue
+        if item["name"] != "worker" or item["change"]["actions"] != ["delete"]:
+            raise ValueError("A cluster resize cannot replace nodes or delete the control plane")
+        removed.append(prefixes[item["type"]] + "-" + str(item["change"]["before"]["id"]))
+    return removed
+
+
 def preview(doc):
     rows = []
     for group in ("resource_changes", "resource_drift"):
@@ -47,7 +63,7 @@ def preview(doc):
                     ("drift " if group == "resource_drift" else "")
                     + "/".join(actions)
                     + " "
-                    + item["address"].split("[")[0]
+                    + (item["address"] if item.get("name") == "worker" else item["address"].split("[")[0])
                 )
     for name, item in doc.get("output_changes", {}).items():
         if item["actions"] != ["no-op"]:
@@ -257,31 +273,7 @@ class Job:
             plan=base64.b64encode(saved.read_bytes()).decode(),
         )
 
-    def apply(self):
-        raw = base64.b64decode(self.job["plan"], validate=True)
-        if hashlib.sha256(raw).hexdigest() != self.job["digest"]:
-            raise ValueError("Plan mismatch")
-        saved = ROOT / "saved.plan"
-        saved.write_bytes(raw)
-        self.phase("APPLY")
-        try:
-            self.stream("terraform", "apply", "-input=false", "-no-color", str(saved))
-        finally:
-            rescue = self.cwd / "errored.tfstate"
-            if rescue.is_file() and not rescue.is_symlink() and rescue.stat().st_size <= LIMIT:
-                self.result["rescue"] = base64.b64encode(rescue.read_bytes()).decode()
-
-    # --- host configuration ----------------------------------------------------------------------
-
-    def configure(self, rpc):
-        """Report the stack's hosts; the plugin answers with the stages to run on them (or none)."""
-        self.phase("OUTPUTS")
-        outputs = json.loads(self.capture("terraform", "output", "-json", "-no-color"))
-        plan = rpc("outputs", {**self.lease(), **inventory_contract(outputs)})
-        if plan.get("refused"):
-            raise ValueError(plan["refused"])
-        if not plan.get("stages"):
-            return
+    def host_files(self, plan):
         key = ROOT / "id_ed25519"
         key.write_text(self.job["ssh_private_key"])
         key.chmod(0o600)
@@ -306,10 +298,56 @@ class Job:
             "ANSIBLE_RETRY_FILES_ENABLED": "0",
             "ANSIBLE_STDOUT_CALLBACK": "default",
         }
-        if self.job["intent"] in ("health", "backup"):
-            self.phase("ANSIBLE")
-            self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "maintenance.yml"),
-                        "-e", "operation=" + self.job["intent"], extra=ansible, timeout=TIMEOUTS["ansible"])
+        return inventory, ansible
+
+    def maintenance(self, inventory, ansible, action, **variables):
+        self.phase("ANSIBLE")
+        self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "maintenance.yml"),
+                    "-e", json.dumps({"operation": action, **variables}), extra=ansible, timeout=TIMEOUTS["ansible"])
+
+    def apply(self, rpc):
+        raw = base64.b64decode(self.job["plan"], validate=True)
+        if hashlib.sha256(raw).hexdigest() != self.job["digest"]:
+            raise ValueError("Plan mismatch")
+        saved = ROOT / "saved.plan"
+        saved.write_bytes(raw)
+        resize = None
+        if self.job.get("template") and self.job["intent"] == "plan" and self.job["template"].endswith("-kubespray"):
+            self.phase("SHOW")
+            doc = json.loads(self.capture("terraform", "show", "-json", str(saved)))
+            removed = removed_workers(doc)
+            if removed:
+                old = inventory_contract(doc["prior_state"]["values"]["outputs"])
+                resize = self.host_files(rpc("resize", {**self.lease(), **old, "removed": removed}))
+                self.maintenance(*resize, "resize_check")
+        self.phase("APPLY")
+        try:
+            self.stream("terraform", "apply", "-input=false", "-no-color", str(saved))
+        finally:
+            rescue = self.cwd / "errored.tfstate"
+            if rescue.is_file() and not rescue.is_symlink() and rescue.stat().st_size <= LIMIT:
+                self.result["rescue"] = base64.b64encode(rescue.read_bytes()).decode()
+
+        if resize:
+            self.maintenance(*resize, "resize_cleanup")
+
+    # --- host configuration ----------------------------------------------------------------------
+
+    def configure(self, rpc):
+        """Report the stack's hosts; the plugin answers with the stages to run on them (or none)."""
+        self.phase("OUTPUTS")
+        outputs = json.loads(self.capture("terraform", "output", "-json", "-no-color"))
+        plan = rpc("outputs", {**self.lease(), **inventory_contract(outputs)})
+        if plan.get("refused"):
+            raise ValueError(plan["refused"])
+        if not plan.get("stages"):
+            return
+        inventory, ansible = self.host_files(plan)
+        if self.job["intent"] == "upgrade":
+            self.kubespray(plan["kubespray"], inventory, ansible, upgrade=True)
+            return
+        if plan["stages"] == [self.job["intent"]]:
+            self.maintenance(inventory, ansible, self.job["intent"])
             return
         if "ansible" in plan["stages"]:
             self.phase("ANSIBLE")
@@ -365,7 +403,7 @@ class Job:
             )
         self.result["registered"] = True
 
-    def kubespray(self, release, inventory, ansible):
+    def kubespray(self, release, inventory, ansible, *, upgrade=False):
         """Kubespray at the pinned tag, in its own virtualenv (it pins its own Ansible)."""
         self.phase("KUBESPRAY")
         self.cwd = ROOT
@@ -374,13 +412,28 @@ class Job:
         venv = ROOT / "kubespray-venv" / "bin"
         self.stream(str(venv / "pip"), "install", "-q", "--no-cache-dir", "-r", "kubespray/requirements.txt", timeout=900)
         self.cwd = ROOT / "kubespray"
+        if upgrade:
+            defaults = self.cwd / "roles/kubespray-defaults/defaults/main/main.yml"
+            version = re.search(r"""^kube_version:\s*["']?v?(\d+\.\d+\.\d+)["']?\s*(?:#.*)?$""", defaults.read_text(), re.MULTILINE)
+            if not version:
+                raise ValueError("Unable to determine Kubernetes version from this Kubespray release")
+            self.log.write(f"Upgrade via {release['version']} to Kubernetes {version[1]}")
+            self.cwd = ROOT
+            self.maintenance(inventory, ansible, "upgrade", target_version=version[1])
+            self.cwd = ROOT / "kubespray"
+            self.phase("KUBESPRAY")
         group_vars = TEMPLATES / "kubespray" / "group_vars"
         self.stream(
-            str(venv / "ansible-playbook"), "-i", str(inventory), "cluster.yml", "--become",
+            str(venv / "ansible-playbook"), "-i", str(inventory), "upgrade-cluster.yml" if upgrade else "cluster.yml", "--become",
+            *(["-e", "serial=1"] if upgrade else []),
             "-e", "@" + str(group_vars / "all.yml"), "-e", "@" + str(group_vars / "k8s_cluster.yml"),
             extra={**ansible, "PATH": str(venv) + ":" + self.env["PATH"]},
             timeout=TIMEOUTS["kubespray"],
         )
+
+        if upgrade:
+            self.cwd = ROOT
+            self.maintenance(inventory, ansible, "verify_upgrade", target_version=version[1])
 
     def lease(self):
         return {"id": self.job["id"], "lease": self.job["lease"]}
@@ -389,10 +442,10 @@ class Job:
         job = self.job
         sha = self.checkout_template() if job.get("template") else self.checkout_git()
         self.init()
-        if job["intent"] in ("configure", "health", "backup"):
+        if job["intent"] in ("configure", *MAINTENANCE):
             self.configure(rpc)
         elif job["plan"]:
-            self.apply()
+            self.apply(rpc)
             if job.get("template"):
                 self.configure(rpc)
         else:

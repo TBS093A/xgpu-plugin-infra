@@ -29,6 +29,7 @@ from fastapi import HTTPException, Request
 from psycopg.rows import dict_row
 from pydantic import ValidationError
 
+from xgpu_infra import cluster as cluster_ops
 from xgpu_infra import enrollment, provisioned, runner_settings, templates
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.domain import AllocationConflict
@@ -70,7 +71,7 @@ CREATE TABLE environment_keys (
 );
 """
 OPS = {"infra.tf_plan", "infra.tf_approve", "infra.tf_runs", "infra.tf_run_log"}
-MAINTENANCE = ("health", "backup")
+MAINTENANCE = cluster_ops.MAINTENANCE
 HOST_ACTIONS = ("configure", *MAINTENANCE)
 INTENTS = ("plan", "destroy", "drift", *HOST_ACTIONS)
 RUNNING = ("PLANNING", "APPLYING", "CONFIGURING")
@@ -110,10 +111,13 @@ def template_policy(store, db, row, definition):
         "stages": list(template.stages),
         "ssh_user": template.ssh_user,
     }
+    if "kubespray" in template.stages:
+        release = {"version": runner_settings.kubespray_version(db, row["project_id"]),
+                   "repository": templates.kubespray_versions()["repository"]}
     if row.get("intent") in MAINTENANCE:
         if "kubespray" not in template.stages:
             raise ValueError("Maintenance requires a Kubespray cluster")
-        policy["stages"] = [row["intent"]]
+        policy.update(cluster_ops.policy(store, row, release))
         return policy
     if enrollment.required(definition) and row.get("intent") not in ("destroy", "drift"):
         if "kubespray" in template.stages:
@@ -122,11 +126,7 @@ def template_policy(store, db, row, definition):
         if row["intent"] == "configure":
             enrollment.require_route(policy)
     if "kubespray" in template.stages:
-        known = templates.kubespray_versions()
-        policy["kubespray"] = {
-            "version": runner_settings.kubespray_version(db, row["project_id"]),
-            "repository": known["repository"],
-        }
+        policy["kubespray"] = release
     return policy
 
 
@@ -168,6 +168,8 @@ def queue_run(store, db, pid, data, *, request=None):
         row.update(repo=None, branch=None, directory=None, template=str(data.get("template") or ""))
     row.update(project_id=pid, id=request or uuid4())
     validate(row)
+    if row["intent"] in MAINTENANCE:
+        row.update(node_uid=data.get("node_uid"), release=data.get("release"))
     env = db.execute(
         "SELECT definition FROM environments WHERE project_id=%s AND name=%s", (pid, row["environment"])
     ).fetchone()
@@ -219,6 +221,7 @@ def operation(store, op, pid, data):
         if op == "infra.tf_runs":
             rows = db.execute(
                 """SELECT id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
+                pinned::jsonb->>'node_name' AS node_name, pinned::jsonb->>'release' AS release,
                 coalesce(pinned::jsonb->'agent'->>'tower'='',false) AS needs_route,
                 coalesce(pinned::jsonb->>'workload_image'='',false) AS needs_image,
                 CASE WHEN status='REVIEW' AND expires<=now() THEN 'EXPIRED' ELSE status END AS status
@@ -426,10 +429,16 @@ def outputs(svc, data):
         cluster = "kubespray" in pinned["stages"]
         try:
             built = provisioned.Outputs.model_validate(data)
-            built.check(definition, destroyed=destroyed)
+            # A pending resize already changed desired capacity. Maintenance targets the current stack.
+            expected = definition
+            if row["intent"] in cluster_ops.NODE_ACTIONS:
+                active = sum(h.role == "worker" for h in built.inventory)
+                expected = {**definition, "pools": [
+                    {**p, "count": active} if p["role"] == "worker" else p for p in definition["pools"]
+                ]}
+            built.check(expected, destroyed=destroyed)
             if row["intent"] in MAINTENANCE:
-                return {"stages": pinned["stages"], "ssh_user": pinned["ssh_user"],
-                        "inventory": provisioned.ansible_inventory(definition, pinned["template"], built, cluster=True)}
+                return cluster_ops.operation(definition, built, pinned)
             if cluster and built.inventory:
                 provisioned.preflight(definition, built, pinned["kubespray"]["version"])
             report = provisioned.reconcile(svc, definition, built)
@@ -547,6 +556,13 @@ def install(app, svc):
             raise HTTPException(403)
         if action == "claim":
             return claim(store, backend)
+        if action == "resize":
+            with store.state_connection() as db:
+                db.row_factory = dict_row
+                try:
+                    return cluster_ops.resize(store, _running(db, data, ("APPLYING",)), data)
+                except (KeyError, ValueError):
+                    raise HTTPException(409, "Cluster inventory does not match the resize") from None
         if action == "enroll":
             with store.state_connection() as db:
                 db.row_factory = dict_row

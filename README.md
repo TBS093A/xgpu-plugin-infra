@@ -288,3 +288,26 @@ From Overview, Cluster health checks the API, node readiness and etcd. Back up e
 and validates a snapshot under /var/backups/xgpu-etcd on the first control-plane host.
 Copy backups off-node and manage retention separately. Reconcile cluster reruns bootstrap and
 Kubespray cluster.yml and can disrupt workloads. Schedule it during a maintenance window.
+
+### Node operations and resizing
+
+Select a worker on the project diagram to inspect its node and pods, cordon, uncordon or
+drain it. Scheduling controls apply to Kubernetes only. Drain respects PodDisruptionBudgets
+and local data. DaemonSets remain running. For a managed GPU worker, stop training before
+using Stop agent on the cordoned node. This deletes just its node-specific DaemonSet and
+keeps the Secret for reconciliation. The aggregate scope is read-only.
+
+Scale workers writes the revised desired count and generates a Terraform plan for review.
+Existing template stacks on AWS and Hetzner use indexed workers. Before applying a reduction,
+cordon and drain the highest indices and stop their agents. The runner validates the prior
+inventory and planned removals, checks remaining pods, and snapshots etcd before apply.
+It refuses replacements and control-plane deletions during normal resizing. After a successful
+reduction it removes the retired Kubernetes Nodes and per-worker agent Secrets. A failed
+post-apply cleanup requires checking the cluster before retrying. Full environment destruction
+uses the separate destruction flow.
+
+Upgrade uses the Kubespray release selected for the project. During a maintenance window,
+stop training and review release compatibility before confirming. The runner reads the default
+Kubernetes version from the checked-out release, rejects downgrades and skipped minors, checks
+cluster health, saves a local etcd snapshot, runs upgrade-cluster.yml with serial=1 and checks
+API and kubelet versions afterward. There is no automatic rollback.

@@ -24,6 +24,15 @@ strong{font-size:21px;display:block}b{color:#e4d3ff}small{display:block}article,
 .node{background:#293439;border:1px solid #607580;display:inline-flex;gap:10px;text-align:left;align-items:center;padding:11px 15px;border-radius:9px;overflow-wrap:anywhere}
 .icon{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;background:#43365a;color:#ddc6ff;font-size:21px;flex:none}
 .edge{width:2px;height:19px;background:#8599a3;margin:auto}.zone{border:1px dashed #7a8e97;padding:12px;border-radius:9px;background:#23303699}.zone+.zone{margin-top:10px}
+
+.fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:10px;margin-top:12px}
+.fleet button{width:100%;display:grid;text-align:left;gap:6px;min-width:0;background:#233036;border-color:#485b62;overflow-wrap:anywhere;padding:12px}
+.fleet button:hover,.fleet button.active{border-color:var(--a);box-shadow:inset 3px 0 var(--a);background:#342f43}
+.fleet strong{font-size:13px;font-weight:600}.fleet .row{justify-content:space-between}
+.fleet .led{color:#83dec8}.fleet .off{color:#ffb4a8}
+.pool{flex:1;min-width:0;padding:0 10px 12px;border-radius:10px;background:#1a22295e}
+.panel{padding:16px;text-align:left;margin-top:14px;border:1px solid #665b7e;background:#262b37;border-radius:10px}
+.panel p{margin:8px 0;color:#c9d4db}.panel .row{margin-top:10px}
 .branch{display:flex;justify-content:center;flex-wrap:wrap;gap:15px}.branch>div{min-width:min(200px,100%)}.branch .node{border-color:#5bb7a5}
 pre,.scroll{overflow:auto;max-height:345px;margin:10px 0}pre{padding:14px;color:#c5eddf;background:#151d21;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:7px}
 table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:10px;text-align:left;border-bottom:1px solid var(--line)}th{position:sticky;top:0;background:#283135;color:#afc2c9;font-size:12px}
@@ -115,6 +124,33 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         : []),
       { role: d.kind === 'kubespray' ? 'worker' : 'vps', count: d.count, type: { sku: d.sku } },
     ];
+
+  function hostTile(h) {
+    const gpu = h.gpu || [];
+    return (
+      '<button data-a="host" data-v="' +
+      inventory.indexOf(h) +
+      '"><span class="row"><strong>' +
+      e(h.name) +
+      '</strong><span class="' +
+      (h.online ? 'led' : 'off') +
+      '">●</span></span><small>' +
+      e(h.address || 'No address') +
+      ' · ' +
+      e(h.labels['xgpu-sku'] || h.site) +
+      '</small><span class="row">' +
+      tag(
+        h.labels['xgpu-role'] === 'control_plane'
+          ? 'Control plane'
+          : h.consumer === 'core'
+            ? 'Training'
+            : h.consumer,
+      ) +
+      '<small>' +
+      e(gpu.length ? gpu.length + ' × ' + (gpu[0].model || 'GPU') : 'CPU') +
+      '</small></span></button>'
+    );
+  }
   function diagram(d, t, hosts = []) {
     const groups = t?.topology?.groups || [],
       links = t?.topology?.links || [];
@@ -127,16 +163,14 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         .map((p) => {
           const members = hosts.filter((h) => h.labels?.['xgpu-role'] === p.role);
           return (
-            '<div>' +
+            '<div class="pool">' +
             edge +
             node(
               '▤',
               p.count + ' × ' + (p.type.sku || 'Select instance'),
               groups.find((g) => g.role === p.role)?.label || p.role,
             ) +
-            members
-              .map((h) => '<small>' + e(h.name) + ' · ' + e(h.address) + ' · ' + e(h.consumer) + '</small>')
-              .join('') +
+            (members.length ? '<div class="fleet">' + members.map(hostTile).join('') + '</div>' : '') +
             '</div>'
           );
         })
@@ -216,14 +250,17 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         '<b>' +
         e(money(d.monthly_net, d.currency)) +
         ' / mo est.</b></header>' +
-        diagram(d, t, machines);
+        diagram(d, t, machines) +
+        '<div id="nodePanel"></div>';
       if (!ctx.aggregate)
         html +=
           '<footer><div class="row">' +
           btn('edit', 'Edit & plan', 'primary') +
           btn('drift', 'Check drift') +
           (t && d.kind === 'kubespray' && machines.length
-            ? btn('health', 'Cluster health') +
+            ? btn('scale', 'Scale workers') +
+              btn('upgrade', 'Upgrade') +
+              btn('health', 'Cluster health') +
               btn('backup', 'Back up etcd') +
               btn('configure', 'Reconcile cluster')
             : t
@@ -243,7 +280,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
                 '<tr><td>' +
                 e(new Date(r.created).toLocaleString()) +
                 '</td><td>' +
-                e(r.intent) +
+                e([r.intent, r.node_name || r.release].filter(Boolean).join(' · ')) +
                 '</td><td>' +
                 tag(r.status) +
                 '</td><td>' +
@@ -575,7 +612,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       ? { repo: s.repo, branch: s.branch, directory: s.directory, stack: s.stack }
       : { template: s.id || s.template, stack: s.stack || 'main' };
   }
-  async function launch(intent) {
+  async function launch(intent, params = {}) {
     const plan = intent === 'plan',
       d = plan ? draft : current().d;
     const previous = plan
@@ -590,6 +627,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         .join('')
         .replace(/^(........)(....)(....)(....)(.*)$/, '$1-$2-$3-$4-$5'),
       ...src(previous),
+      ...params,
     };
     if (!previous.repo && previous.template) body.template = previous.template;
     if (plan)
@@ -857,7 +895,140 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           )
         : '<article>No data for this selection.</article>');
   }
+
+  let chosenHost, release;
+  const scopedHosts = () =>
+    current().p.output.machines.filter((h) => h.labels?.['xgpu-environment'] === current().d.name);
+  function panel(title, body) {
+    const box = el('nodePanel');
+    box.innerHTML =
+      '<div class="panel"><header><h3>' +
+      e(title) +
+      '</h3>' +
+      btn('closePanel', 'Close') +
+      '</header>' +
+      body +
+      '</div>';
+    box.scrollIntoView({ block: 'nearest' });
+  }
+  function nodeView(i) {
+    const h = inventory[i];
+    if (!scopedHosts().includes(h)) throw Error('Refresh the selected environment.');
+    chosenHost = h;
+    document
+      .querySelectorAll('.fleet button')
+      .forEach((b) => b.classList.toggle('active', b.dataset.v === String(i)));
+    const { d, p } = current(),
+      role = h.labels['xgpu-role'],
+      last = p.output.runs.find((r) => r.environment === d.name);
+    const cluster = !ctx.aggregate && d.kind === 'kubespray' && last?.template;
+    panel(
+      h.name,
+      '<p>' +
+        e(
+          [h.site, h.address, h.management_mode, h.online ? 'Online in inventory' : 'Offline in inventory'].join(
+            ' · ',
+          ),
+        ) +
+        '</p>' +
+        '<small>' +
+        e(
+          [
+            h.cpu?.cores + ' vCPU',
+            h.ram,
+            h.core_server_id ? 'Tower server ' + h.core_server_id : '',
+            h.gpu?.length ? h.gpu.length + ' GPU' : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        ) +
+        '</small>' +
+        (cluster
+          ? '<div class="row">' +
+            btn('nodeRun', 'Inspect node & pods', '', 'inspect_node') +
+            (role === 'worker'
+              ? btn('nodeRun', 'Cordon', '', 'cordon') +
+                btn('nodeRun', 'Resume scheduling', '', 'uncordon') +
+                btn('drain', 'Drain worker', 'danger') +
+                (h.core_server_id && h.consumer === 'core' && h.management_mode === 'managed'
+                  ? btn('stopAgent', 'Stop agent', 'danger')
+                  : '')
+              : '') +
+            '</div><small>Cordon prevents new Kubernetes scheduling. Tower assignments and existing pods are unaffected.</small>'
+          : ''),
+    );
+  }
+  function scalePreview() {
+    const n = Number(el('workerCount').value),
+      workers = scopedHosts().filter((h) => h.labels['xgpu-role'] === 'worker');
+    const removed = workers.filter((h) => Number(h.name.split('-').pop()) >= n);
+    el('scaleNote').textContent = !el('workerCount').checkValidity()
+      ? 'Choose a whole number within the limit.'
+      : removed.length
+        ? 'Drain before applying and stop any training agents. Workers to remove: ' +
+          removed.map((h) => h.name).join(', ')
+        : workers.length + ' in inventory → ' + n + ' requested. Review Terraform changes before applying.';
+  }
   const actions = {
+    host: nodeView,
+    closePanel: () => {
+      el('nodePanel').innerHTML = '';
+      document.querySelectorAll('.fleet button').forEach((b) => b.classList.remove('active'));
+    },
+    nodeRun: (action) => {
+      if (!scopedHosts().includes(chosenHost)) throw Error('Select the node again.');
+      return launch(action, { node_uid: chosenHost.external_uid });
+    },
+    stopAgent: () =>
+      panel(
+        'Stop agent on ' + chosenHost.name,
+        '<p>Cordon the worker and stop all training first. This deletes the agent DaemonSet and can interrupt jobs. Reconcile cluster restores it if the worker remains.</p>' +
+          btn('nodeRun', 'Stop this agent', 'danger', 'stop_agent'),
+      ),
+    drain: () =>
+      panel(
+        'Drain ' + chosenHost.name,
+        '<p>This cordons the worker and evicts eligible pods. DaemonSets stay running. Disruption budgets and local data can block this action.</p>' +
+          btn('nodeRun', 'Cordon & drain', 'danger', 'drain'),
+      ),
+    scale: () => {
+      const d = current().d,
+        max = 200 - d.control_plane_count;
+      panel(
+        'Scale worker pool',
+        input(
+          'workerCount',
+          'Workers · ' + d.sku,
+          d.count,
+          'type="number" required min="1" step="1" max="' + max + '"',
+        ) +
+          '<p id="scaleNote"></p>' +
+          btn('resize', 'Generate Terraform plan', 'primary'),
+      );
+      scalePreview();
+    },
+    resize: async () => {
+      if (!el('workerCount').reportValidity()) return;
+      const { d, p } = current(),
+        last = p.output.runs.find((r) => r.environment === d.name);
+      if (!last?.template) throw Error('Choose a deployed template cluster.');
+      draft = { ...d, count: Number(el('workerCount').value) };
+      source = { id: last.template, stack: last.stack };
+      await launch('plan');
+    },
+    upgrade: async () => {
+      const target = current();
+      const settings = await read('get_runner_settings');
+      if (current() !== target) return;
+      release = settings.kubespray_version;
+      panel(
+        'Rolling upgrade · ' + release,
+        '<p>Uses the Kubernetes version bundled with this project’s Kubespray release. Change the release in Settings. The runner checks versions, backs up etcd and upgrades one node at a time.</p><p>Schedule downtime and stop training first. A single control plane can become unavailable.</p>' +
+          btn('runUpgrade', 'Back up & upgrade', 'danger'),
+      );
+    },
+    runUpgrade: () => launch('upgrade', { release }),
+
     upload: async () => {
       const file = el('statement').files[0];
       if (!file || file.size > 4096) throw Error('Choose a small statement CSV.');
@@ -1039,6 +1210,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (['basis', 'provider', 'period', 'by'].includes(k)) totals();
   });
   document.addEventListener('input', (ev) => {
+    if (ev.target.id === 'workerCount') scalePreview();
     if (ev.target.id === 'query') {
       filter = ev.target.value;
       listTypes();
