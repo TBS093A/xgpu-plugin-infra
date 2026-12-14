@@ -337,6 +337,10 @@ class ProjectCloud:
                 totals = estimate(pools)
                 if totals.get("monthly_net") is not None:
                     env["current_monthly"] = totals["monthly_net"] + " " + totals["currency"]
+                    if env["provider"] == "hetzner":
+                        env["current_ipv4_monthly_net"] = pools[0]["type"].get("ipv4_monthly_net")
+                        env["current_compute_net"] = totals["monthly_net"]
+                        env["current_currency"] = totals["currency"]
                     env["checked_at"] = pools[0]["type"].get("rate_as_of") or pools[0]["type"]["refreshed_at"]
         return definitions
 

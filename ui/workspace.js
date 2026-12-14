@@ -790,11 +790,40 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (mode === 'create') return wizard();
     overview();
   }
+  function serverEstimate(
+    d,
+    template,
+    compute = d.current_compute_net ?? d.monthly_net,
+    ip = d.current_ipv4_monthly_net ?? d.pools?.[0]?.type?.ipv4_monthly_net,
+    cur = d.current_currency ?? d.currency,
+  ) {
+    if (!['hetzner-vps', 'hetzner-kubespray'].includes(template)) return '';
+    const n = pools(d).reduce((total, p) => total + Number(p.count), 0);
+    const total = compute != null && ip != null ? Number(compute) + n * Number(ip) : null;
+    return (
+      '<article><header><h3>Monthly estimate · ' +
+      n +
+      ' nodes</h3>' +
+      tag(total == null ? 'Partial estimate' : money(total, cur) + ' net') +
+      '</header><p>Compute ' +
+      e(money(compute, cur)) +
+      ' + ' +
+      n +
+      ' × primary IPv4 ' +
+      e(money(ip, cur)) +
+      '</p><small>Excludes tax and usage charges. ' +
+      (ip == null ? 'Refresh the catalog for IP pricing. ' : '') +
+      (d.design?.ssh
+        ? 'SSH source restricted by design.'
+        : 'SSH is open to the internet. Restrict its source in Designer before applying.') +
+      '</small></article>'
+    );
+  }
   function overview() {
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.26.0',
+      'Infrastructure · 1.27.0',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -834,7 +863,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         tag(last?.status || 'Definition') +
         '<b>' +
         e(money(d.monthly_net, d.currency)) +
-        ' / mo est.</b></header>' +
+        ' / mo compute</b></header>' +
+        serverEstimate(d, last?.repo ? null : t?.id) +
         diagram(d, t, machines) +
         '<div id="nodePanel"></div>';
       if (!ctx.aggregate)
@@ -1119,6 +1149,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         '<b>' +
         e(money(cost, cur)) +
         ' / month · compute only</b></header>' +
+        serverEstimate(draft, source.id, cost, costs[0][1].ipv4_monthly_net ?? null, cur) +
         diagram(draft, source) +
         (draft.kind === 'kubespray' && !source.repo
           ? table(
@@ -1267,6 +1298,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (data.status !== run.status) run = (await read('tf_runs')).items.find((x) => x.id === run.id) || run;
     header(run.environment + ' · ' + run.intent, btn('back', 'Overview') + btn('poll', 'Refresh'));
     const active = ['QUEUED', 'PLANNING', 'APPROVED', 'APPLYING', 'CONFIGURING'].includes(data.status);
+    const saved = envs.find(({ d }) => d.name === run.environment && d.revision === run.revision)?.d;
     const approve =
       (run.needs_route || run.needs_image) && run.status === 'REVIEW'
         ? '<small>Plan only. ' +
@@ -1288,6 +1320,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         '</small></header><p>' +
         e(run.events) +
         '</p>' +
+        (saved && run.intent === 'plan' ? serverEstimate(saved, run.template) : '') +
         (run.preview ? '<pre>' + e(run.preview) + '</pre>' : '') +
         '<footer><small>' +
         e(run.expires ? 'Plan expires ' + new Date(run.expires).toLocaleString() : '') +

@@ -54,6 +54,8 @@ class ServerType(BaseModel):
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     hourly_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=10)
     monthly_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=10)
+    ipv4_monthly_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=10)
+    ipv4_hourly_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=10)
 
 
 class CatalogError(RuntimeError):
@@ -103,7 +105,10 @@ def hetzner(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
 def hetzner_regions(p: Profile, client: httpx.Client, regions: set[str]):
     """The API returns all regional prices and availability for each SKU in one response."""
     headers = _auth(p.secret("token"))
-    currency = _get(client, "https://api.hetzner.cloud/v1/pricing", headers=headers).json()["pricing"]["currency"]
+    pricing = _get(client, "https://api.hetzner.cloud/v1/pricing", headers=headers).json()["pricing"]
+    currency = pricing["currency"]
+    ipv4 = {p["location"]: p for ip in pricing.get("primary_ips", []) if ip.get("type") == "ipv4"
+            for p in ip.get("prices", [])}
     for page in _pages():
         doc = _get(
             client,
@@ -128,6 +133,8 @@ def hetzner_regions(p: Profile, client: httpx.Client, regions: set[str]):
                     currency=currency,
                     hourly_net=price.get("price_hourly", {}).get("net"),
                     monthly_net=price.get("price_monthly", {}).get("net"),
+                    ipv4_hourly_net=ipv4.get(location, {}).get("price_hourly", {}).get("net"),
+                    ipv4_monthly_net=ipv4.get(location, {}).get("price_monthly", {}).get("net"),
                 )
         if not doc["meta"]["pagination"]["next_page"]:
             return

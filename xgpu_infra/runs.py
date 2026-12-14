@@ -233,7 +233,7 @@ def operation(store, op, pid, data):
         db.row_factory = dict_row
         if op == "infra.tf_runs":
             rows = db.execute(
-                """SELECT id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
+                """SELECT id,environment,stack,revision,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
                 pinned::jsonb->>'node_name' AS node_name, pinned::jsonb->>'release' AS release,
                 coalesce(pinned::jsonb->'agent'->>'tower'='',false) AS needs_route,
                 coalesce(pinned::jsonb->>'workload_image'='',false) AS needs_image,

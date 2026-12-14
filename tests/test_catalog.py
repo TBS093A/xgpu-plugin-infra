@@ -227,7 +227,8 @@ def test_regional_connections_and_costs(monkeypatch, tmp_path, store_factory):
     def respond(request):
         assert request.headers["Authorization"] == "Bearer private-fixture"
         if request.url.path == "/v1/pricing":
-            return httpx.Response(200, json={"pricing": {"currency": "EUR"}})
+            return httpx.Response(200, json={"pricing": {"currency": "EUR", "primary_ips": [
+                {"type": "ipv4", "prices": [{"location":"hel1", "price_monthly":{"net":"0.50"}}]}]}})
         assert request.url.path == "/v1/server_types"
         return httpx.Response(200, json={
             "server_types": [{
@@ -246,6 +247,8 @@ def test_regional_connections_and_costs(monkeypatch, tmp_path, store_factory):
         cloud.refresh(pid + 1, "dev@hel1")
     for profile in ("dev", "dev@hel1"):
         cloud.refresh(pid, profile)
+    assert cloud.types(pid, "dev")[0]["ipv4_monthly_net"] is None
+    assert cloud.types(pid, "dev@hel1")[0]["ipv4_monthly_net"] == "0.50"
     for name, profile in [("one", "dev"), ("two", "dev@hel1")]:
         env = cloud.save(pid, Environment(name=name, profile=profile, sku="cx", count=3, image="linux"))
         assert env["hourly_net"] == "0.033"

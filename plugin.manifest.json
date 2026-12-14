@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.26.0",
+  "version": "1.27.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -2109,7 +2109,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Z6bplfiqQpJUBmcTcMEQZ8+JFt35Tm8ciat3TckEQqU="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -2173,7 +2173,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Z6bplfiqQpJUBmcTcMEQZ8+JFt35Tm8ciat3TckEQqU="
                   }
                 },
                 "children": []
@@ -2215,7 +2215,7 @@
                     "title": "GitOps & CI",
                     "height": 955,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Z6bplfiqQpJUBmcTcMEQZ8+JFt35Tm8ciat3TckEQqU="
                   },
                   "scopeOperation": "infra.ci_reports"
                 },
@@ -2257,7 +2257,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Z6bplfiqQpJUBmcTcMEQZ8+JFt35Tm8ciat3TckEQqU="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -2309,7 +2309,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Z6bplfiqQpJUBmcTcMEQZ8+JFt35Tm8ciat3TckEQqU="
                   }
                 },
                 "children": []
