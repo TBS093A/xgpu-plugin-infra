@@ -21,6 +21,9 @@
           },
           {
             "operation": "infra.sync_pipeline"
+          },
+          {
+            "operation": "infra.save_pipeline_defaults"
           }
         ],
         "input": {

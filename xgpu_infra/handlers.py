@@ -23,6 +23,7 @@ from xgpu_infra import (
     charges,
     enrollment,
     gitops,
+    pipeline_registry,
     resource_graph,
     runner_settings,
     runs,
@@ -435,6 +436,7 @@ OPERATIONS: dict[str, Handler] = {
     "infra.save_runner_settings": Handler(SettingsInput, _runner_settings(True), (), Policy.SIGNED_PROJECT),
     # plugin-owned views
     "infra.draft_graph": Handler(workloads.DraftInput, resource_graph.draft_graph, (), _P),
+    "infra.save_pipeline_defaults": Handler(pipeline_registry.SaveDefaults, pipeline_registry.save, (), Policy.SIGNED_PROJECT),
     "infra.ci_reports": Handler(NoInput, gitops.reports, (), _P),
     "infra.preview_pipeline": Handler(gitops.Preview, gitops.render, (), _P),
     "infra.sync_pipeline": Handler(NoInput, gitops.sync, (), Policy.SIGNED_PROJECT),

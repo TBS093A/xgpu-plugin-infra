@@ -5,20 +5,24 @@ import json
 import re
 
 from xgpu_infra import designer, templates
+from xgpu_infra.pipeline_registry import STAGES, Selection, scan
 
-STAGES = {"pre-merge": "pull_request", "post-merge": "push", "release": "push"}
-VERSION = "1.0.0"
 TF = "hashicorp/terraform@sha256:6bbb82d575aa7bd4f0a2c6e3a0838ab9590426c08a71d7a2783643f01004d356"
 CHECKOUT = "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
 ENV = r"[a-z][a-z0-9-]{0,47}"
 
 
-def workflow(key, stage, branch, directory, stack):
+def workflow(key, stage, branch, directory, stack, selection):
     path = f".github/workflows/{key}-{stage}.yml"
     filters = f"""branches: ['{branch}']
     paths: ['{directory}/**', '{path}']"""
     if stage == "release":
         filters = f"tags: ['{key}-v*']"
+    trigger = (
+        "workflow_dispatch:"
+        if selection.manual(stage)
+        else f"{STAGES[stage]}:\n    {filters}"
+    )
     extra = ""
     if stage == "post-merge":
         extra = """
@@ -32,11 +36,10 @@ def workflow(key, stage, branch, directory, stack):
 """
     return (
         path,
-        f"""# XGPU Infra pipeline {VERSION}
+        f"""# XGPU Infra pipeline {selection.version}
 name: {key}-{stage}
 'on':
-  {STAGES[stage]}:
-    {filters}
+  {trigger}
 permissions:
   contents: read
 concurrency:
@@ -65,11 +68,14 @@ jobs:
           tf fmt -check -recursive /src
           tf init -backend=false -input=false -lockfile=readonly
           tf validate -no-color
-{extra}""",
+{scan(selection, directory)}{extra}""",
     )
 
 
-def bundle(pid, template, branch, definition=None):
+DEFAULT_SELECTION = Selection()
+
+
+def bundle(pid, template, branch, definition=None, *, selection=DEFAULT_SELECTION):
     env = definition["name"] if definition else "example"
     if not re.fullmatch(ENV, env) or not re.fullmatch(
         r"[a-zA-Z0-9][a-zA-Z0-9_./-]{0,99}", branch
@@ -98,13 +104,14 @@ def bundle(pid, template, branch, definition=None):
         ".terraform/\n*.tfstate*\n*.tfplan\n*.pem\n*.tfvars\n!designer.auto.tfvars\n"
     )
     files.update(
-        workflow(key, stage, branch, directory, template.id) for stage in STAGES
+        workflow(key, stage, branch, directory, template.id, selection)
+        for stage in STAGES
     )
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
     return {
         "files": files,
         "digest": digest,
         "root": directory,
-        "version": VERSION,
+        "version": selection.version,
         "example": not definition,
     }

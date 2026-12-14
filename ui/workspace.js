@@ -794,7 +794,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.22.0',
+      'Infrastructure · 1.23.0',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -1578,7 +1578,64 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         : workers.length + ' in inventory → ' + n + ' requested. Review Terraform changes before applying.';
   }
   let ci, review;
-  async function gitops() {
+  let ciDraft;
+  function pipelineOptions() {
+    const versions = ci.registry.versions;
+    const selected = ciDraft.pipeline;
+    const profile = versions[selected.version];
+    const trigger = (key, label, text) =>
+      '<article><small>' +
+      label +
+      '</small>' +
+      (profile.manual.includes(key.replace('_', '-'))
+        ? pick(
+            key,
+            'Trigger',
+            [
+              ['auto', text],
+              ['manual', 'Run manually'],
+            ],
+            selected[key],
+          )
+        : '<h3>' + text + '</h3>') +
+      '</article>';
+    el('ciOptions').innerHTML =
+      '<div class="grid">' +
+      pick(
+        'ciVersion',
+        'Pipeline template',
+        Object.entries(versions).map(([v, p]) => [v, p.label + ' · v' + v]),
+        selected.version,
+      ) +
+      (selected.gate ? pick('ciGate', 'Trivy findings', Object.entries(profile.gates), selected.gate) : '') +
+      '</div><div class="grid"><article><small>01 · PRE-MERGE</small><h3>Pull request</h3><small>Terraform validation' +
+      (selected.gate ? ' + Trivy' : '') +
+      '</small></article>' +
+      trigger('post_merge', '02 · POST-MERGE', 'Push to ' + e(ci.repository?.branch || 'main')) +
+      trigger('release', '03 · RELEASE', 'Version tag') +
+      '</div>';
+    el('ciVersion').onchange = () => {
+      const version = el('ciVersion').value;
+      ciDraft.pipeline = {
+        version,
+        gate: Object.keys(versions[version].gates)[0] || '',
+        post_merge: 'auto',
+        release: 'auto',
+      };
+      pipelineOptions();
+    };
+    for (const [id, key] of [
+      ['ciGate', 'gate'],
+      ['post_merge', 'post_merge'],
+      ['release', 'release'],
+    ]) {
+      if (el(id))
+        el(id).onchange = () => {
+          ciDraft.pipeline[key] = el(id).value;
+        };
+    }
+  }
+  async function gitops(preserve = false) {
     ci = await read('ci_reports');
     const repo = ci.repository;
     header('GitOps & CI', btn('refresh', 'Refresh') + (repo?.connected ? btn('syncCI', 'Sync GitHub') : ''));
@@ -1586,6 +1643,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       ...ci.environments.map((n) => ['env/' + n, n]),
       ...ci.templates.map((t) => ['example/' + t, 'Example · ' + t]),
     ];
+    if (preserve !== true || !ciDraft || ciDraft.revision !== ci.registry.revision)
+      ciDraft = { pipeline: { ...ci.registry.selection }, source: sources[0]?.[0], revision: ci.registry.revision };
     const unique = (key) => [...new Set(ci.runs.map((r) => r[key]))].map((v) => [v, v]);
     show(
       '<section><header><h3>' +
@@ -1599,10 +1658,12 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
             ? 'Callback reports enabled. Configure a repository token for publication and sync.'
             : 'An operator can bind a dedicated repository or allow projects to share a group repository.') +
         '</p>' +
-        '<div class="row">' +
-        pick('ciSource', 'Environment or template', sources, sources[0]?.[0]) +
+        '<div id="ciOptions"></div><footer><div class="row">' +
+        pick('ciSource', 'Environment or template', sources, ciDraft.source) +
         btn('reviewCI', 'Review files', 'primary') +
         '</div>' +
+        btn('savePipeline', 'Save project defaults') +
+        '</footer><small>Defaults apply to future previews. Existing workflows change only after a pull request is merged.</small>' +
         ci.changes.map((c) => '<small>' + e(c.environment) + ' · PR #' + e(c.pr) + '</small>').join('') +
         '</section>' +
         '<section><header><h3>Pipeline reports</h3><div class="row">' +
@@ -1610,6 +1671,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         pick('ciStage', 'Stage', [['', 'All'], ...unique('stage')], '') +
         '</div></header><div id="ciTable"></div></section>',
     );
+    pipelineOptions();
+    el('ciSource').onchange = () => {
+      ciDraft.source = el('ciSource').value;
+    };
     el('ciEnv').onchange = el('ciStage').onchange = ciTable;
     ciTable();
   }
@@ -1655,7 +1720,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
   }
   async function reviewCI() {
     const source = el('ciSource').value;
-    review = { ...(await read('preview_pipeline', { source })), source };
+    const pipeline = JSON.stringify(ciDraft.pipeline);
+    review = { ...(await read('preview_pipeline', { source, pipeline })), source, pipeline };
     header('Review · ' + review.root, btn('gitops', '← Reports'));
     const paths = Object.keys(review.files).sort();
     show(
@@ -1665,7 +1731,13 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         paths.length +
         ' files</h3>' +
         tag(review.example ? 'Example only' : 'Saved environment') +
-        '</header><p>Pre-merge validates Terraform. Post-merge records the revision. Release records checksums. No cloud apply.</p>' +
+        '</header><p>Terraform validation' +
+        (ciDraft.pipeline.gate ? ' · Trivy ' + e(ciDraft.pipeline.gate) : '') +
+        ' · Post-merge ' +
+        e(ciDraft.pipeline.post_merge) +
+        ' · Release ' +
+        e(ciDraft.pipeline.release) +
+        ' · No cloud apply</p>' +
         pick(
           'ciPath',
           'File',
@@ -1687,7 +1759,20 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     file();
   }
   const actions = {
-    gitops,
+    gitops: () => gitops(true),
+    savePipeline: async () => {
+      await write('save_pipeline_defaults', {
+        pipeline: JSON.stringify(ciDraft.pipeline),
+        revision: ciDraft.revision,
+      });
+      const source = ciDraft.source;
+      await gitops();
+      if ([...el('ciSource').options].some((o) => o.value === source)) {
+        ciDraft.source = source;
+        el('ciSource').value = source;
+      }
+      status('Project defaults saved · revision ' + ci.registry.revision);
+    },
     reviewCI,
     ciRun: (id) => {
       el('ciUrl').innerHTML = input(
@@ -1703,7 +1788,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       await gitops();
     },
     publishCI: async () => {
-      await write('publish_pipeline', { source: review.source, digest: review.digest });
+      await write('publish_pipeline', { source: review.source, digest: review.digest, pipeline: review.pipeline });
       await gitops();
     },
 

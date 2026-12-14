@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.22.0",
+  "version": "1.23.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1796,6 +1796,9 @@
         "properties": {
           "source": {
             "type": "string"
+          },
+          "pipeline": {
+            "type": "string"
           }
         },
         "required": [
@@ -1823,6 +1826,9 @@
           },
           "digest": {
             "type": "string"
+          },
+          "pipeline": {
+            "type": "string"
           }
         },
         "required": [
@@ -1846,6 +1852,34 @@
       "input_schema": {
         "type": "object",
         "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.save_pipeline_defaults",
+      "summary": "Save versioned project pipeline defaults",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pipeline": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pipeline",
+          "revision"
+        ]
       },
       "output_schema": {
         "type": "object"
@@ -1919,7 +1953,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
+                    "sha256": "wwDO5zRitLBk/FRAwflmseQ4PmmRPru2q+yrkJIFL7w="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1978,7 +2012,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
+                    "sha256": "wwDO5zRitLBk/FRAwflmseQ4PmmRPru2q+yrkJIFL7w="
                   }
                 },
                 "children": []
@@ -2008,6 +2042,9 @@
                     },
                     {
                       "operation": "infra.sync_pipeline"
+                    },
+                    {
+                      "operation": "infra.save_pipeline_defaults"
                     }
                   ],
                   "input": {
@@ -2017,7 +2054,7 @@
                     "title": "GitOps & CI",
                     "height": 955,
                     "version": 2,
-                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
+                    "sha256": "wwDO5zRitLBk/FRAwflmseQ4PmmRPru2q+yrkJIFL7w="
                   }
                 },
                 "children": []
@@ -2058,7 +2095,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
+                    "sha256": "wwDO5zRitLBk/FRAwflmseQ4PmmRPru2q+yrkJIFL7w="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -2105,7 +2142,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
+                    "sha256": "wwDO5zRitLBk/FRAwflmseQ4PmmRPru2q+yrkJIFL7w="
                   }
                 },
                 "children": []

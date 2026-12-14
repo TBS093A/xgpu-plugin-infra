@@ -7,6 +7,7 @@ from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.enrollment import DDL as ENROLLMENT_DDL
 from xgpu_infra.environments import CLOUD_DDL, RATE_DDL
 from xgpu_infra.gitops import DDL as GITOPS_DDL
+from xgpu_infra.pipeline_registry import DDL as PIPELINE_DDL
 from xgpu_infra.runner_settings import DDL as SETTINGS_DDL
 from xgpu_infra.runs import DDL as RUN_DDL
 from xgpu_infra.runs import TEMPLATE_DDL
@@ -58,6 +59,7 @@ _MIGRATIONS = (
     ENROLLMENT_DDL,
     WORKLOAD_DDL,
     GITOPS_DDL,
+    PIPELINE_DDL,
 )
 
 

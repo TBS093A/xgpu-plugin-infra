@@ -14,7 +14,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, SecretStr, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 
-from xgpu_infra import pipelines, templates
+from xgpu_infra import pipeline_registry, pipelines, templates
 from xgpu_infra.github_pr import open_pr
 
 DDL = """
@@ -66,6 +66,7 @@ def binding(pid):
 
 
 class Preview(BaseModel):
+    pipeline: str | None = Field(default=None, max_length=512)
     source: str = Field(max_length=90)
 
 
@@ -79,10 +80,17 @@ def render(ctx, inp):
 
 def render_for(ctx, inp, b):
     pid = ctx.project_id
+    selection = (
+        pipeline_registry.Selection.model_validate_json(inp.pipeline)
+        if inp.pipeline is not None
+        else pipeline_registry.Selection.model_validate(
+            pipeline_registry.current(ctx)["selection"]
+        )
+    )
     branch = b.branch if b else "main"
     kind, _, name = inp.source.partition("/")
     if kind == "example":
-        return pipelines.bundle(pid, templates.get(name), branch)
+        return pipelines.bundle(pid, templates.get(name), branch, selection=selection)
     if kind != "env":
         raise ValueError("Select an environment")
     definition = next(
@@ -96,7 +104,11 @@ def render_for(ctx, inp, b):
     if not definition:
         raise ValueError("Select a saved Designer environment")
     plan = pipelines.bundle(
-        pid, templates.for_environment(definition), branch, definition
+        pid,
+        templates.for_environment(definition),
+        branch,
+        definition,
+        selection=selection,
     )
     if b:
         target = f"{b.repo_id}/{b.repo}/{branch}/{plan['digest']}"
@@ -166,7 +178,10 @@ def record(db, b, run, pid=None):
     if (
         project not in b.projects
         or (pid and project != pid)
-        or run["event"] != pipelines.STAGES[stage]
+        or (
+            run["event"] != pipelines.STAGES[stage]
+            and not (run["event"] == "workflow_dispatch" and stage != "pre-merge")
+        )
     ):
         return False
     if not re.fullmatch("[0-9a-f]{40}", run["head_sha"]):
@@ -254,6 +269,7 @@ def reports(ctx, _):
     envs = [d["name"] for d in ctx.cloud.environments(pid) if d.get("design")]
     result = {
         "environments": envs,
+        "registry": pipeline_registry.current(ctx),
         "templates": sorted(templates.catalog()),
         "runs": [],
         "changes": [],

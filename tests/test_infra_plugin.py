@@ -21,7 +21,7 @@ def test_health_and_manifest_contract():
     assert client.get("/health").json() == {
         "status": "ok",
         "plugin_id": "xgpu-infra",
-        "version": "1.22.0",
+        "version": "1.23.0",
         "core_sync": "fake",
     }
     manifest = client.get("/manifest").json()

@@ -420,3 +420,23 @@ overrides the Compose container name. The relay polls the last 100 runs every
 inside the plugin container. It does not forward the CLI token. Use a host
 service manager for startup after reboot. Reports are informational and grant
 no deployment approval.
+
+### Pipeline registry
+
+In GitOps & CI, select a release and review the generated files. The project
+default starts at Terraform validation 1.0.0. Release 1.1.0 also checks the
+environment directory with the pinned Trivy container and embedded checks.
+Report mode shows high and critical findings in the Actions log. The other
+modes fail the job for critical findings or for both high and critical ones.
+Workflow success in report mode does not imply a clean scan.
+
+Pre-merge always runs on matching pull requests. In 1.1.0 the post-merge
+and release triggers can each switch from automatic to workflow_dispatch.
+The workflow must exist on the default branch for manual dispatch.
+The operator still manages required checks in GitHub branch protection.
+
+Save project defaults persists a versioned selection in Infra PostgreSQL
+using optimistic concurrency. Changing the defaults never rewrites a repo.
+Preview and publish accept the same optional JSON-encoded pipeline selection.
+The digest binds the generated files including the triggers and scan policy.
+Publications still require a saved environment and a configured binding.
