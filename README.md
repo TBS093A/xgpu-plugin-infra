@@ -87,7 +87,7 @@ The browser encrypts form fields before submitting to Tower. Never paste secrets
 
 ## Public prices
 
-Run from the Compose directory. Each command replaces a single snapshot after a complete fetch. Repeat to update public prices. Existing project definitions keep their prices until saved again.
+Run from the Compose directory. Each command replaces a single snapshot after a complete fetch. With compose.refresh.yml enabled, imported markets are checked automatically. Existing project definitions keep their prices until saved again.
 
 ```sh
 docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.rates aws eu-central-1
@@ -96,3 +96,11 @@ docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.rates ovh PL
 ```
 
 Search in Public prices or infra.public_offers using provider, market, search and offset. AWS uses shared Linux On-Demand EC2, Azure uses standard consumption without Windows, Spot or Low Priority. OVH uses the explicitly selected subsidiary and optional product suffix, for example PL:3AZ. For file profiles specify ovh_markets as a map from region to billing market. No automatic market inference. Public monthly figures use 730 hours. Conflicting rates are omitted. Provider availability, actual invoices, credits, taxes and optional services require separate checks.
+
+### Freshness and capacity
+
+Add compose.refresh.yml to COMPOSE_FILE for XGPU_CLOUD_AUTO_REFRESH=1. The plugin checks due work once per minute. Connected catalogs (after the first Connect / refresh) update every five minutes. Clearing the catalog unsubscribes that profile. Imported public markets and supported markets linked to active catalogs refresh hourly. AWS uses a conditional request with the previous ETag. Overlapping refresh loops use PostgreSQL advisory locks. Failed reads leave the previous snapshot in place. A snapshot older than two intervals is marked stale. Visible comparison tables reload every five minutes. Manual refresh also works.
+
+Project environments preserve their original totals alongside a current monthly estimate when every pool has a recent rate. Rate changes never edit approved definitions. No currency conversion. Price order is within currency. The hourly budget requires a currency. Public sizing filters include known hardware only. EC2 public GPU counts are limited to G, Gr and P families because the pricing CSV also counts some non-GPU accelerators.
+
+Use infra.compare_offers, infra.provider_regions and infra.account_limits with a Core project. Regions and quotas use a connected profile name and query the provider on request. Additional permissions may be needed for AWS DescribeRegions and ListServiceQuotas, Azure subscription locations and Compute usages, OVH regions and quotas, or GCP zones and regions. AWS reports applied EC2 limits without usage. Hetzner quotas require its console. GCP usage is regional. Discovery does not grant access or reserve stock. Only an explicit positive Hetzner location availability flag passes the confirmed stock filter.

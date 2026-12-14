@@ -9,7 +9,9 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from xgpu_infra.capacity import inspect_account
 from xgpu_infra.catalog import Profile, ServerType, fetch_types, profiles
+from xgpu_infra.comparison import Comparison
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.vault import Vault
 
@@ -29,6 +31,21 @@ class Environment(BaseModel):
 
 
 HOURS = 730
+CATALOG_SECONDS = 300
+RATE_SECONDS = 3600
+
+
+def expired(stamp: str | None, seconds: int) -> bool:
+    if not stamp:
+        return True
+    try:
+        return (datetime.now(UTC) - datetime.fromisoformat(stamp)).total_seconds() >= seconds
+    except (ValueError, TypeError):
+        return True
+
+
+def freshness(as_of: str, interval: int) -> str:
+    return "Stale" if expired(as_of, interval * 2) else "Current"
 
 
 def quote(currency: str, hourly: str, market: str, as_of: str) -> dict:
@@ -39,6 +56,8 @@ def quote(currency: str, hourly: str, market: str, as_of: str) -> dict:
 class CatalogStore(Protocol):
     def credentials(self, pid: int) -> list[tuple[str, int, str]]: ...
     def write_credentials(self, pid: int, name: str, revision: int, encrypted: str) -> bool: ...
+    def active_catalogs(self) -> list[tuple[int, str, dict]]: ...
+    def update_snapshot(self, pid: int, name: str, old: dict, new: dict) -> None: ...
     def save_rates(self, provider: str, market: str, data: dict) -> None: ...
     def rates(self, provider: str = "", market: str = "") -> list[tuple[str, str, dict]]: ...
     def save_catalog(self, pid: int, profile: str, data: dict) -> None: ...
@@ -104,6 +123,15 @@ class SqlCatalogStore:
                ON CONFLICT(project_id,profile) DO UPDATE SET snapshot=excluded.snapshot""",
             (pid, profile, json.dumps(data)),
         )
+
+    def active_catalogs(self) -> list[tuple[int, str, dict]]:
+        return [(pid, name, json.loads(snapshot)) for pid, name, snapshot in self._execute(
+            "SELECT project_id,profile,snapshot FROM cloud_catalogs")]
+
+    def update_snapshot(self, pid: int, name: str, old: dict, new: dict) -> None:
+        # Never resurrect a cleared connection or overwrite a more recent manual refresh.
+        self._execute("UPDATE cloud_catalogs SET snapshot=? WHERE project_id=? AND profile=? AND snapshot=?",
+                      (json.dumps(new), pid, name, json.dumps(old)))
 
     def clear_catalog(self, pid: int, profile: str) -> None:
         self._execute("DELETE FROM cloud_catalogs WHERE project_id=? AND profile=?", (pid, profile))
@@ -187,7 +215,7 @@ class ProjectCloud:
             rows = snapshot.get("types", [])
             yield {
                 **meta, "refreshed_at": snapshot.get("refreshed_at"), "type_count": len(rows),
-                "status": "Cached" if rows else "Ready to connect",
+                "status": freshness(snapshot.get("refreshed_at"), CATALOG_SECONDS) if rows else "Ready to connect",
             }, rows
 
     def accounts(self, pid: int) -> list[dict]:
@@ -199,22 +227,35 @@ class ProjectCloud:
         self.store.clear_catalog(pid, name)
         return {"profile": name, "status": "Disconnected"}
 
-    def offers(self, provider: str = "", market: str = "", search: str = "", offset: int = 0) -> dict:
+    def _public(self):
+        for provider, market, snap in self.store.rates():
+            status = freshness(snap["as_of"], RATE_SECONDS)
+            for sku, price in snap["prices"].items():
+                yield {"key": f"{provider}/{market}/{sku}", "freshness": status, "provider": provider, "sku": sku,
+                       **snap.get("sizing", {}).get(sku, {}),
+                       **quote(snap["currency"], price, market, snap["as_of"])}
+
+    def offers(self, **filters) -> dict:
+        return Comparison.model_validate(filters).page(self._public(), size=100)
+
+    def compare(self, pid: int, data: dict) -> dict:
+        return Comparison.model_validate(data).page(self.types(pid))
+
+    def account_info(self, pid: int, data: dict, limits: bool) -> dict:
+        name = data.get("profile")
+        if not name:
+            return {"items": [], "total": 0}
+        _, profile = _regions(pid, self.vault).get(name, (0, None))
+        if not profile:
+            raise ValueError("No matching cloud profile in this project")
+        rows = inspect_account(profile, limits, str(data.get("search", "")))["items"]
+        offset = int(data.get("offset") or 0)
         if offset < 0:
             raise ValueError("Invalid offset")
-        items = []
-        total = 0
-        for p, m, snap in self.store.rates(provider, market):
-            for sku, price in sorted(snap["prices"].items()):
-                if search.lower() not in sku.lower():
-                    continue
-                if offset <= total < offset + 100:
-                    items.append({"key": f"{p}/{m}/{sku}", "provider": p, "sku": sku,
-                                  **quote(snap["currency"], price, m, snap["as_of"])})
-                total += 1
-        return {"items": items, "total": total, "next_offset": offset + 100 if total > offset + 100 else None}
+        return {"items": rows[offset:offset+100], "total": len(rows),
+                "next_offset": offset + 100 if len(rows) > offset + 100 else None}
 
-    def refresh(self, pid: int, name: str) -> dict:
+    def refresh(self, pid: int, name: str, previous: dict | None = None) -> dict:
         revision, profile = _regions(pid, self.vault).get(name, (0, None))
         if not profile:
             raise ValueError("No matching cloud profile in this project")
@@ -227,9 +268,14 @@ class ProjectCloud:
                     if price := snap["prices"].get(sku):
                         row.update(quote(snap["currency"], price, market, snap["as_of"]))
         meta = {**_identity(profile), "profile": name, "refreshed_at": datetime.now(UTC).isoformat()}
+        if profile.provider == "ovh" and market:
+            meta["billing_market"] = market
         if revision:
             meta["credential_revision"] = revision
-        self.store.save_catalog(pid, name, {**meta, "types": rows})
+        if previous is None:
+            self.store.save_catalog(pid, name, {**meta, "types": rows})
+        else:
+            self.store.update_snapshot(pid, name, previous, {**meta, "types": rows})
         return {**meta, "type_count": len(rows)}
 
     def types(self, pid: int, profile: str = "", search: str = "") -> list[dict]:
@@ -245,12 +291,34 @@ class ProjectCloud:
                         **meta,
                         **row,
                         "key": f"{meta['profile']}/{row['sku']}",
-                        "availability": {None: "Unknown", False: "Restricted", True: "Listed"}[
+                        "freshness": ("Stale" if meta["status"] == "Stale" or (
+                            row.get("rate_as_of") and expired(row["rate_as_of"], RATE_SECONDS * 2)
+                        ) else "Current"),
+                        "availability": "Stale" if meta["status"] == "Stale" else {None: "Unknown", False: "Restricted", True: "Available" if meta["provider"] == "hetzner" else "Listed"}[
                             row["enabled"]
                         ],
                     }
                 )
         return result
+
+    def environments(self, pid: int) -> list[dict]:
+        # Preserve the approved definition and compare it with current quotes on read.
+        current = {(r["profile"], r["provider"], r["location"], r["sku"]): r for r in self.types(pid)}
+        definitions = self.store.environments(pid)
+        for env in definitions:
+            pools = []
+            for pool in env["pools"]:
+                key = (env["profile"], env["provider"], env["location"], pool["type"]["sku"])
+                row = current.get(key)
+                if not row or row["freshness"] != "Current" or row.get("monthly_net") is None:
+                    break
+                pools.append({"count": pool["count"], "type": row})
+            else:
+                totals = estimate(pools)
+                if totals.get("monthly_net") is not None:
+                    env["current_monthly"] = totals["monthly_net"] + " " + totals["currency"]
+                    env["checked_at"] = pools[0]["type"].get("rate_as_of") or pools[0]["type"]["refreshed_at"]
+        return definitions
 
     def costs(self, pid: int) -> list[dict]:
         grouped = {}

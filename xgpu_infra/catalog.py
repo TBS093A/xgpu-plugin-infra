@@ -127,18 +127,22 @@ def hetzner(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
             return
 
 
-def aws(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
+def aws_client(p: Profile, service: str):
     import boto3
     from botocore.config import Config
 
-    ec2 = boto3.client(
-        "ec2",
+    return boto3.client(
+        service,
         region_name=p.location,
         aws_access_key_id=p.secret("access_key_id"),
         aws_secret_access_key=p.secret("secret_access_key"),
         aws_session_token=p.secret("session_token") if "session_token" in p.credentials else None,
         config=Config(connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 2}),
     )
+
+
+def aws(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
+    ec2 = aws_client(p, "ec2")
     for page in ec2.get_paginator("describe_instance_types").paginate():
         for row in page["InstanceTypes"]:
             gpus = row.get("GpuInfo", {}).get("Gpus", [])
@@ -195,7 +199,7 @@ def ovh(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
         headers["X-Pagination-Cursor"] = cursor
 
 
-def azure(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
+def azure_connection(p: Profile, client: httpx.Client):
     tenant = _identifier(p, "tenant_id")
     subscription = _identifier(p, "subscription_id")
     headers = _oauth(
@@ -204,7 +208,12 @@ def azure(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
         f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
         scope="https://management.azure.com/.default",
     )
-    url = f"https://management.azure.com/subscriptions/{subscription}/providers/Microsoft.Compute/skus"
+    return f"https://management.azure.com/subscriptions/{subscription}", headers
+
+
+def azure(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
+    base, headers = azure_connection(p, client)
+    url = base + "/providers/Microsoft.Compute/skus"
     params = {"api-version": "2021-07-01", "$filter": f"location eq '{p.location}'"}
     for _ in _pages():
         if not url.startswith("https://management.azure.com/"):
@@ -233,8 +242,7 @@ def azure(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
             return
 
 
-def gcp(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
-    project = _identifier(p, "cloud_project")
+def google_headers(p: Profile) -> dict[str, str]:
     if "token" in p.credentials:
         token = p.secret("token")
     else:
@@ -248,10 +256,16 @@ def gcp(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
         )
         creds.refresh(Request())
         token = creds.token
+    return _auth(token)
+
+
+def gcp(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
+    project = _identifier(p, "cloud_project")
+    headers = google_headers(p)
     url = f"https://compute.googleapis.com/compute/v1/projects/{project}/zones/{p.location}/machineTypes"
     params = {}
     for _ in _pages():
-        doc = _get(client, url, params=params, headers=_auth(token)).json()
+        doc = _get(client, url, params=params, headers=headers).json()
         for row in doc.get("items", []):
             devices = row.get("accelerators", [])
             yield ServerType(

@@ -37,12 +37,16 @@ from xgpu_infra.ports import (
     InventoryStore,
     SqliteInventoryStore,
 )
+from xgpu_infra.refresh import Refresher
 from xgpu_infra.service import InfraInventoryService, ObserveOnlyProtectionError
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "plugin.manifest.json"
 
 
 CLOUD_OPERATIONS = {
+    "infra.compare_offers": lambda c, pid, data: c.compare(pid, data),
+    "infra.provider_regions": lambda c, pid, data: c.account_info(pid, data, False),
+    "infra.account_limits": lambda c, pid, data: c.account_info(pid, data, True),
     "infra.credential_challenge": lambda c, pid, data: c.vault.envelope.challenge(pid),
     "infra.save_credentials": lambda c, pid, data: c.vault.save(pid, data),
     "infra.list_profiles": lambda c, pid, data: {"items": c.accounts(pid)},
@@ -53,7 +57,7 @@ CLOUD_OPERATIONS = {
         "items": c.types(pid, str(data.get("profile", "")), str(data.get("search", "")))
     },
     "infra.save_environment": lambda c, pid, data: c.save(pid, Environment.model_validate(data)),
-    "infra.list_environments": lambda c, pid, data: {"items": c.store.environments(pid)},
+    "infra.list_environments": lambda c, pid, data: {"items": c.environments(pid)},
 }
 
 
@@ -114,9 +118,13 @@ def create_app(
     async def _lifespan(_app: FastAPI):
         require_delegation_secret_on_startup(delegation_secret)
         telemetry.start()
+        refresher = Refresher(cloud)
+        if os.getenv("XGPU_CLOUD_AUTO_REFRESH") == "1":
+            refresher.start()
         try:
             yield
         finally:
+            refresher.close()
             telemetry.shutdown()
 
     app = FastAPI(title="xgpu-infra", version=__version__, lifespan=_lifespan)
@@ -225,8 +233,10 @@ def create_app(
             request.state.infra_id = body.operation_id
         try:
             if op == "infra.public_offers":
-                result = cloud.offers(str(inp.get("provider", "")), str(inp.get("market", "")),
-                                      str(inp.get("search", "")), int(inp.get("offset") or 0))
+                try:
+                    result = cloud.offers(**{k: v for k, v in inp.items() if k != "project_id"})
+                except ValidationError as exc:
+                    raise HTTPException(status_code=422, detail="Invalid comparison filters") from exc
                 return {"status": "SUCCEEDED", "progress": 1.0, "output": result}
             if op in CLOUD_OPERATIONS:
                 if pid is None or pid <= 0 or consumer is not None:

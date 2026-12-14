@@ -16,9 +16,25 @@ Rate = tuple[str, Decimal]
 OVH_CURRENCY = {"PL": "PLN", "DE": "EUR", "FR": "EUR"}
 
 
-def aws(client: httpx.Client, region: str) -> Iterator[Rate]:
+def gpu_quantity(sku: str, quantity: str) -> int | None:
+    # The bulk CSV also uses its GPU column for Inferentia and Qualcomm accelerators.
+    if quantity.isdigit() and re.match(r"^(?:gr?|p)[0-9]", sku):
+        return int(quantity)
+    return None
+
+
+class Unchanged(Exception):
+    pass
+
+
+def aws(client: httpx.Client, region: str, sizing: dict | None = None, metadata: dict | None = None) -> Iterator[Rate]:
     url = f"https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/{region}/index.csv"
-    with client.stream("GET", url) as response:
+    headers = {"If-None-Match": metadata["etag"]} if metadata and metadata.get("etag") else {}
+    with client.stream("GET", url, headers=headers) as response:
+        if response.status_code == 304 and headers:
+            raise Unchanged
+        if metadata is not None:
+            metadata["etag"] = response.headers.get("etag")
         response.raise_for_status()
         lines = response.iter_lines()
         header = next(line for line in lines if line.startswith('"SKU",'))
@@ -32,7 +48,16 @@ def aws(client: httpx.Client, region: str) -> Iterator[Rate]:
         checks = [(columns.index(k), v) for k, v in expected.items()]
         for row in csv.reader(lines):
             if all(row[i] == v for i, v in checks):
-                yield row[columns.index("Instance Type")], Decimal(row[columns.index("PricePerUnit")])
+                sku = row[columns.index("Instance Type")]
+                if sizing is not None:
+                    memory = row[columns.index("Memory")].replace(",", "").removesuffix(" GiB")
+                    cpu, gpu = row[columns.index("vCPU")], row[columns.index("GPU")]
+                    sizing[sku] = {
+                        "vcpus": int(cpu) if cpu.isdigit() else None,
+                        "ram_mib": int(Decimal(memory) * 1024) if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", memory) else None,
+                        "gpu_count": gpu_quantity(sku, gpu),
+                    }
+                yield sku, Decimal(row[columns.index("PricePerUnit")])
 
 
 def azure(client: httpx.Client, region: str) -> Iterator[Rate]:
@@ -78,21 +103,29 @@ def ovh(client: httpx.Client, market: str) -> Iterator[Rate]:
                 yield row["planCode"].removesuffix(end), Decimal(price["price"]) / 100_000_000
 
 
-def download(provider: str, market: str) -> dict:
+def download(provider: str, market: str, previous: dict | None = None) -> dict:
     if provider != "ovh" and not re.fullmatch("[a-z0-9-]{1,63}", market):
         raise ValueError("Invalid region")
     if provider == "ovh" and market.split(":")[0] not in OVH_CURRENCY:
         raise ValueError("Unsupported OVH subsidiary")
     currency = OVH_CURRENCY[market.split(":")[0]] if provider == "ovh" else "USD"
+    metadata = {"etag": (previous or {}).get("etag")}
+    sizing = {}
     rates: dict[str, set[Decimal]] = {}
     with httpx.Client(timeout=45, follow_redirects=False) as client:
-        for sku, amount in {"aws": aws, "azure": azure, "ovh": ovh}[provider](client, market):
-            if amount.is_finite() and amount > 0:
-                rates.setdefault(sku, set()).add(amount)
+        feed = aws(client, market, sizing, metadata) if provider == "aws" else {"azure": azure, "ovh": ovh}[provider](client, market)
+        try:
+            for sku, amount in feed:
+                if amount.is_finite() and amount > 0:
+                    rates.setdefault(sku, set()).add(amount)
+        except Unchanged:
+            if not previous or not previous.get("prices"):
+                raise ValueError("Missing previous price snapshot") from None
+            return {**previous, "as_of": datetime.now(UTC).isoformat()}
     prices = {k: format(next(iter(v)), "f") for k, v in rates.items() if len(v) == 1}
     if not prices:
         raise ValueError("No unambiguous prices")
-    return {"currency": currency, "prices": prices, "as_of": datetime.now(UTC).isoformat()}
+    return {**metadata, "currency": currency, "prices": prices, "sizing": sizing, "as_of": datetime.now(UTC).isoformat()}
 
 
 def main():
