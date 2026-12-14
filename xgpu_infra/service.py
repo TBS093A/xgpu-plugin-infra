@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from xgpu_infra.domain import Machine, ManagementMode, Site
-from xgpu_infra.ports import CoreInventoryPort, InventoryStore
+from xgpu_infra.ports import CoreInventoryPort
+from xgpu_infra.store import InventoryStore
 
 
 class ObserveOnlyProtectionError(RuntimeError):
