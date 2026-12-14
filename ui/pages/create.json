@@ -23,7 +23,8 @@
           "infra.list_server_types",
           "infra.sources",
           "infra.get_runner_settings",
-          "infra.images"
+          "infra.images",
+          "infra.preview_design"
         ],
         "actions": [
           {

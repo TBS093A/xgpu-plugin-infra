@@ -311,3 +311,27 @@ stop training and review release compatibility before confirming. The runner rea
 Kubernetes version from the checked-out release, rejects downgrades and skipped minors, checks
 cluster health, saves a local etcd snapshot, runs upgrade-cluster.yml with serial=1 and checks
 API and kubelet versions afterward. There is no automatic rollback.
+
+### Visual Designer
+
+Open Designer on a project environment or continue from Instances in the creation wizard.
+The canvas is constrained to the four bundled templates. Drag cards to save their layout with
+the environment. Select a network or pool to change the actual Terraform inputs. The pool uses
+the connected profile catalog. Each stack has one compute SKU and Kubernetes adds a separate
+control-plane SKU. Git sources retain their own network and module contracts.
+
+Preview HCL displays the same designer.auto.tfvars generated for the runner, plus the bundled
+Terraform sources. The file contains no SSH private key or provider credentials. Network layout
+coordinates remain in the plugin database. Save & plan persists a new revision, including the
+layout, and requests a plan. Apply requires a separate approval. Inspect replacement actions
+carefully, especially for existing machines when changing subnets.
+
+AWS supports public nodes or a private node subnet with a separate public subnet for a NAT
+gateway and SSH bastion. The bastion uses the selected Ubuntu AMI and t3.micro or t4g.micro.
+Set the SSH source to the runner's actual IPv4 egress CIDR for NAT. Ansible connects through
+the bastion. NAT, public IPv4, storage, traffic and bastion charges are outside the compute
+estimate. A NAT gateway provides no inbound route to a local Tower.
+
+Hetzner adds an optional private LAN to public VPS hosts. Kubernetes requires the LAN.
+Public templates retain the existing default public SSH and Kubernetes API rules when the
+source CIDR is empty. Set the source explicitly to restrict them.

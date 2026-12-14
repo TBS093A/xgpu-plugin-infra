@@ -3,7 +3,7 @@ locals {
   control_plane = one([for p in local.env.pools : p if p.role == "control_plane"])
   workers       = one([for p in local.env.pools : p if p.role == "worker"])
   prefix        = "xgpu-${local.env.project_id}-${local.env.name}"
-  subnet        = "10.42.0.0/20"
+  subnet        = try(local.env.design.subnet, "10.42.0.0/20")
   labels = {
     "xgpu-project"     = tostring(local.env.project_id)
     "xgpu-environment" = local.env.name
@@ -21,7 +21,7 @@ locals {
 
 resource "hcloud_network" "cluster" {
   name     = local.prefix
-  ip_range = "10.42.0.0/16"
+  ip_range = try(local.env.design.cidr, "10.42.0.0/16")
   labels   = local.labels
 }
 

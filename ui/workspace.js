@@ -25,6 +25,18 @@ strong{font-size:21px;display:block}b{color:#e4d3ff}small{display:block}article,
 .icon{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;background:#43365a;color:#ddc6ff;font-size:21px;flex:none}
 .edge{width:2px;height:19px;background:#8599a3;margin:auto}.zone{border:1px dashed #7a8e97;padding:12px;border-radius:9px;background:#23303699}.zone+.zone{margin-top:10px}
 
+
+.boardScroll{overflow:auto;margin-top:14px;border:1px solid #48545e;border-radius:12px;background:radial-gradient(#415055 1px,transparent 1px) #192227;background-size:18px 18px}
+.board{width:760px;height:414px;position:relative;margin:0 auto}
+.board>svg{position:absolute;inset:0;pointer-events:none}
+.board>svg path{stroke:#7ac8be;stroke-width:2;fill:none;stroke-dasharray:6 4}
+.block{position:absolute;width:198px;height:102px;display:grid;align-content:center;gap:4px;text-align:left;background:#2c3941;border:1px solid #55747a;border-radius:11px;box-shadow:0 6px 15px #10151b66;cursor:grab;touch-action:none;user-select:none;font-size:13px}
+.block b,.block small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.block .row{flex-wrap:nowrap;gap:7px;font-size:12px}.block{grid-template-columns:minmax(0,1fr);grid-template-rows:23px 20px 19px}.block i{color:#98e3cf;line-height:0}.block:active{cursor:grabbing;z-index:2}
+.block:disabled{opacity:1;cursor:default}
+.block[data-block=edge]{border-color:#d5a976}.block[data-block=worker],.block[data-block=vps]{border-color:#b294d5}
+.block.active{outline:2px solid var(--a);outline-offset:3px}
+.notice{color:#ecd1a3;font-size:13px;margin:12px 0 0}
 .fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:10px;margin-top:12px}
 .fleet button{width:100%;display:grid;text-align:left;gap:6px;min-width:0;background:#233036;border-color:#485b62;overflow-wrap:anywhere;padding:12px}
 .fleet button:hover,.fleet button.active{border-color:var(--a);box-shadow:inset 3px 0 var(--a);background:#342f43}
@@ -151,7 +163,312 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       '</small></span></button>'
     );
   }
+  let part = 'network',
+    previewFile = '',
+    drag = null;
+  function defaultDesign(d) {
+    const prefix = d.provider === 'aws' ? '10.43.' : '10.42.';
+    return {
+      cidr: prefix + '0.0/16',
+      subnet: prefix + '0.0/20',
+      edge: prefix + '16.0/24',
+      ssh: '',
+      mode: d.provider === 'hetzner' && d.kind === 'kubespray' ? 'private_lan' : 'public',
+      layout: {},
+    };
+  }
+  function glyph(id) {
+    const paths = {
+      '⌘': 'M9 3H15V9H9Z M2 15H8V21H2Z M16 15H22V21H16Z M12 9V12 M5 15V12H19V15',
+      '↗': 'M3 9H21L16 4 M21 15H3L8 20',
+      '◇': 'M12 2L22 8L12 14L2 8Z M2 13L12 19L22 13',
+      '▥': 'M12 2L21 7V17L12 22L3 17V7Z M3 7L12 12L21 7 M12 12V22',
+      '▤': 'M3 3H21V10H3Z M3 14H21V21H3Z M6 6H9 M6 17H9',
+    };
+    return (
+      '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="' +
+      paths[id] +
+      '"/></svg>'
+    );
+  }
+  function chart(d, editable = false) {
+    const net = d.design,
+      aws = d.provider === 'aws',
+      nat = net.mode === 'nat',
+      lan = aws || net.mode === 'private_lan',
+      cluster = d.kind === 'kubespray';
+    const boxes = [];
+    function add(id, x, y, icon, title, line, detail, parent) {
+      const xy = net.layout[id] || [x, y];
+      boxes.push({ id, x: Math.min(540, xy[0]), y: Math.min(302, xy[1]), icon, title, line, detail, parent });
+    }
+    add(
+      'network',
+      24,
+      142,
+      '⌘',
+      aws ? 'AWS VPC' : lan ? 'Private network' : 'Public network',
+      lan ? net.cidr : d.location,
+      d.provider.toUpperCase() + ' · ' + d.location,
+    );
+    if (nat) add('edge', 265, 26, '↗', 'Public subnet', net.edge, 'NAT gateway + bastion', 'network');
+    add(
+      'subnet',
+      265,
+      nat ? 244 : 142,
+      '◇',
+      nat ? 'Private subnet' : lan ? 'Node subnet' : 'Public IPv4',
+      lan ? net.subnet : 'Direct access',
+      nat ? 'Outbound via NAT' : aws ? 'Internet gateway' : lan ? 'LAN + public access' : 'SSH firewall',
+      nat ? 'edge' : 'network',
+    );
+    for (const p of pools(d)) {
+      const plane = p.role === 'control_plane',
+        detail = p.type.gpu_count ? p.type : types?.find((t) => t.sku === p.type.sku);
+      add(
+        p.role,
+        535,
+        cluster ? (plane ? 53 : 232) : 142,
+        plane ? '▥' : '▤',
+        plane ? 'Control plane' : cluster ? 'Workers' : 'VPS fleet',
+        p.count + ' × ' + (p.type.sku || 'Select type'),
+        detail?.gpu_count
+          ? p.count * detail.gpu_count + ' GPU · ' + (detail.gpu_model || 'Accelerated')
+          : p.role === 'control_plane'
+            ? 'etcd · Kubernetes API'
+            : d.consumer === 'core'
+              ? 'Training'
+              : d.consumer,
+        'subnet',
+      );
+    }
+    const links = boxes
+      .filter((b) => b.parent)
+      .map(
+        (b) =>
+          '<path data-from="' +
+          b.parent +
+          '" data-to="' +
+          b.id +
+          '" d="' +
+          wire(
+            boxes.find((a) => a.id === b.parent),
+            b,
+          ) +
+          '"/>',
+      )
+      .join('');
+    return (
+      '<div class="boardScroll"><div class="board" id="board"><svg width="760" height="414" aria-hidden="true">' +
+      links +
+      '</svg>' +
+      boxes
+        .map(
+          (b) =>
+            '<button class="block ' +
+            (editable && part === b.id ? 'active' : '') +
+            '" style="left:' +
+            b.x +
+            'px;top:' +
+            b.y +
+            'px" data-block="' +
+            b.id +
+            '" ' +
+            (editable ? 'data-a="part" data-v="' + b.id + '"' : 'disabled') +
+            '><span class="row"><i>' +
+            glyph(b.icon) +
+            '</i>' +
+            e(b.title) +
+            '</span><b>' +
+            e(b.line) +
+            '</b><small>' +
+            e(b.detail) +
+            '</small></button>',
+        )
+        .join('') +
+      '</div></div>'
+    );
+  }
+  function wire(a, b) {
+    const x = a.x + 99,
+      y = a.y + 51,
+      u = b.x + 99,
+      v = b.y + 51;
+    return 'M ' + x + ' ' + y + ' C ' + u + ' ' + y + ' ' + x + ' ' + v + ' ' + u + ' ' + v;
+  }
+  document.addEventListener('pointerdown', (ev) => {
+    const target = ev.target.closest('[data-block]:not(:disabled)');
+    if (!target || ev.button !== 0) return;
+    target.setPointerCapture(ev.pointerId);
+    drag = { target, x: ev.clientX - target.offsetLeft, y: ev.clientY - target.offsetTop };
+  });
+  document.addEventListener('pointermove', (ev) => {
+    if (!drag || !drag.target.hasPointerCapture(ev.pointerId)) return;
+    const { target, x, y } = drag,
+      left = Math.min(540, Math.max(0, Math.round((ev.clientX - x) / 6) * 6)),
+      top = Math.min(300, Math.max(0, Math.round((ev.clientY - y) / 6) * 6));
+    target.style.left = left + 'px';
+    target.style.top = top + 'px';
+    draft.design.layout[target.dataset.block] = [left, top];
+    const pos = (id) => {
+      const b = document.querySelector('[data-block="' + id + '"]');
+      return { x: b.offsetLeft, y: b.offsetTop };
+    };
+    el('board')
+      .querySelectorAll('path[data-from]')
+      .forEach((p) => p.setAttribute('d', wire(pos(p.dataset.from), pos(p.dataset.to))));
+  });
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
+    document.addEventListener(event, () => {
+      drag = null;
+    });
+  function inspector() {
+    const n = draft.design,
+      aws = draft.provider === 'aws',
+      cluster = draft.kind === 'kubespray';
+    const modes = aws
+      ? [
+          ['public', 'Public IPs'],
+          ['nat', 'Private · NAT + bastion'],
+        ]
+      : [...(!cluster ? [['public', 'Public IPs']] : []), ['private_lan', 'Private LAN + public IPs']];
+    let fields;
+    if (['network', 'subnet', 'edge'].includes(part)) {
+      fields =
+        pick('routing', 'Routing', modes, n.mode) +
+        (aws || n.mode === 'private_lan'
+          ? input('cidr', 'Network CIDR', n.cidr) + input('subnet', 'Node subnet', n.subnet)
+          : '') +
+        (n.mode === 'nat' ? input('edge', 'Public subnet', n.edge) : '') +
+        input(
+          'ssh',
+          cluster ? 'Runner CIDR · SSH & API' : 'Runner CIDR · SSH',
+          n.ssh,
+          'placeholder="203.0.113.5/32"',
+        );
+    } else {
+      const plane = part === 'control_plane',
+        key = plane ? 'control_plane_sku' : 'sku';
+      const choices = types
+        .filter((t) => t.enabled !== false)
+        .map((t) => [
+          t.sku,
+          skuLabel(t) + (t.gpu_count ? ' · ' + t.gpu_count + ' × ' + (t.gpu_model || 'GPU') : ''),
+        ]);
+      fields =
+        pick(
+          'poolSku',
+          plane ? 'Control plane type' : 'Instance type',
+          [['', 'Choose type'], ...choices],
+          draft[key],
+        ) +
+        (plane
+          ? pick(
+              'poolSize',
+              'Control planes',
+              [1, 3, 5].map((x) => [x, x]),
+              draft.control_plane_count,
+            )
+          : input('poolSize', 'Instances', draft.count, 'type="number" min="1" max="200"'));
+    }
+    return (
+      '<section><header><h3>' +
+      e(part.replace('_', ' ')) +
+      '</h3>' +
+      tag(draft.provider + ' · ' + draft.location) +
+      '</header><div class="grid">' +
+      fields +
+      '</div>' +
+      designNote(n) +
+      '</section>'
+    );
+  }
+  function designNote(n) {
+    return (
+      '<p class="notice">' +
+      (n.mode === 'nat'
+        ? 'AWS bills NAT, traffic, public IPv4 and the SSH bastion separately. Only the bastion accepts public SSH. Enter the runner’s outbound IPv4 CIDR.'
+        : !n.ssh
+          ? 'The template allows public SSH and, for Kubernetes, API access. Set the runner CIDR to restrict access.'
+          : 'Access restricted to ' + e(n.ssh) + '.') +
+      '</p>'
+    );
+  }
+  function readInspector() {
+    const n = draft.design;
+    for (const k of ['cidr', 'subnet', 'edge', 'ssh']) if (el(k)) n[k] = el(k).value.trim();
+    if (el('routing')) n.mode = el('routing').value;
+    if (el('poolSku')) {
+      const plane = part === 'control_plane';
+      draft[plane ? 'control_plane_sku' : 'sku'] = el('poolSku').value;
+      draft[plane ? 'control_plane_count' : 'count'] = Number(el('poolSize').value);
+    }
+  }
+  function designPage() {
+    const scroll = el('board')?.parentElement.scrollLeft || 0;
+    header(draft.name + ' · Designer', btn('back', 'Overview'));
+    show(
+      '<section><header><div><h3>Network & compute</h3><small>Select a component to edit it. Drag to arrange the diagram.</small></div><div class="row">' +
+        btn('resetLayout', 'Auto layout') +
+        btn('designCode', 'Preview HCL') +
+        '</div></header>' +
+        chart(draft, true) +
+        '</section>' +
+        inspector() +
+        '<footer>' +
+        btn('instances', '← Instances') +
+        btn('review', 'Review →', 'primary') +
+        '</footer>',
+    );
+    el('board').parentElement.scrollLeft = scroll;
+  }
+  document.addEventListener('change', (ev) => {
+    if (!el('board') || step !== 1.5) return;
+    if (['routing', 'poolSku', 'poolSize', 'cidr', 'subnet', 'edge', 'ssh'].includes(ev.target.id)) {
+      readInspector();
+      if (ev.target.id === 'routing') {
+        part = 'network';
+        designPage();
+        return;
+      }
+      const parent = el('board').parentElement,
+        scroll = parent.scrollLeft;
+      parent.outerHTML = chart(draft, true);
+      el('board').parentElement.scrollLeft = scroll;
+      document.querySelector('.notice').outerHTML = designNote(draft.design);
+    }
+  });
+  function specFields(d) {
+    const fields = {};
+    for (const k of [
+      'profile',
+      'sku',
+      'consumer',
+      'count',
+      'kind',
+      'image',
+      'revision',
+      'control_plane_sku',
+      'control_plane_count',
+    ])
+      fields[k] = d[k] ?? (k === 'control_plane_sku' ? '' : 0);
+    if (d.design) fields.design = JSON.stringify(d.design);
+    return fields;
+  }
+  async function generated() {
+    const proposal = JSON.stringify({ ...specFields(draft), environment: draft.name, template: source.id });
+    previewFile = (await read('preview_design', { proposal })).hcl;
+  }
+  function codePreview() {
+    return (
+      '<details open><summary>designer.auto.tfvars · generated inputs</summary><pre>' +
+      e(previewFile) +
+      '</pre></details>'
+    );
+  }
   function diagram(d, t, hosts = []) {
+    if (d.design)
+      return chart(d) + (hosts.length ? '<div class="fleet">' + hosts.map(hostTile).join('') + '</div>' : '');
     const groups = t?.topology?.groups || [],
       links = t?.topology?.links || [];
     const node = (icon, title, sub) =>
@@ -256,6 +573,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         html +=
           '<footer><div class="row">' +
           btn('edit', 'Edit & plan', 'primary') +
+          (t ? btn('editDesign', 'Designer') : '') +
           btn('drift', 'Check drift') +
           (t && d.kind === 'kubespray' && machines.length
             ? btn('scale', 'Scale workers') +
@@ -371,8 +689,17 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     header(draft.revision ? 'Edit ' + draft.name : 'New infrastructure', btn('back', 'Overview'));
     let html =
       '<nav>' +
-      ['Structure', 'Instances', 'Review']
-        .map((t, i) => '<span class="' + (step === i ? 'current' : '') + '">' + (i + 1) + ' · ' + t + '</span>')
+      (source?.repo ? ['Structure', 'Instances', 'Review'] : ['Structure', 'Instances', 'Designer', 'Review'])
+        .map(
+          (t, i) =>
+            '<span class="' +
+            ((step === 2 && !source?.repo ? 3 : step) === i ? 'current' : '') +
+            '">' +
+            (i + 1) +
+            ' · ' +
+            t +
+            '</span>',
+        )
         .join('') +
       '</nav>';
     if (step === 0) {
@@ -510,7 +837,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         e(source.image_hint || 'Image reference expected by the Git module') +
         '</small><footer>' +
         (draft.revision ? '' : btn('structure', '← Structure')) +
-        btn('review', 'Review →', 'primary') +
+        (source.repo ? btn('review', 'Review →', 'primary') : btn('designer', 'Designer →', 'primary')) +
         '</footer></section>';
     } else {
       const costs = pools(draft).map((p) => [p.count, types.find((x) => x.sku === p.type.sku)]);
@@ -527,6 +854,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         e(money(cost, cur)) +
         ' / month · compute only</b></header>' +
         diagram(draft, source) +
+        (draft.design ? designNote(draft.design) + codePreview() : '') +
         '<p>' +
         e(source.name || source.repo) +
         ' · ' +
@@ -536,7 +864,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         '</p><small>' +
         e(version) +
         ' Save the definition and calculate changes. Provisioning requires separate approval.</small><footer>' +
-        btn('instances', '← Instances') +
+        (draft.design ? btn('designer', '← Designer') : btn('instances', '← Instances')) +
         btn('plan', 'Save & plan', 'primary') +
         '</footer></section>';
     }
@@ -630,19 +958,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       ...params,
     };
     if (!previous.repo && previous.template) body.template = previous.template;
-    if (plan)
-      for (const k of [
-        'profile',
-        'sku',
-        'consumer',
-        'count',
-        'kind',
-        'image',
-        'revision',
-        'control_plane_sku',
-        'control_plane_count',
-      ])
-        body[k] = d[k] ?? (k === 'control_plane_sku' ? '' : 0);
+    if (plan) Object.assign(body, specFields(d));
     await write('launch', body);
     await inspect(body.request);
   }
@@ -970,6 +1286,46 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         : workers.length + ' in inventory → ' + n + ' requested. Review Terraform changes before applying.';
   }
   const actions = {
+    designer: () => {
+      collect();
+      draft.design ??= defaultDesign(draft);
+      part = 'network';
+      step = 1.5;
+      designPage();
+    },
+    editDesign: async () => {
+      await wizard(true);
+      actions.designer();
+    },
+    part: (id) => {
+      readInspector();
+      part = id;
+      designPage();
+    },
+    resetLayout: () => {
+      draft.design.layout = {};
+      designPage();
+    },
+    designCode: async () => {
+      readInspector();
+      await generated();
+      if (!source.files) source.files = (await read('list_templates', { template: source.id })).files;
+      show(
+        '<header><h3>Terraform · ' +
+          e(source.id) +
+          '</h3>' +
+          btn('resumeDesign', '← Diagram') +
+          '</header>' +
+          codePreview() +
+          Object.entries(source.files)
+            .filter(([k]) => k.endsWith('.tf'))
+            .map(
+              ([name, value]) => '<details><summary>' + e(name) + '</summary><pre>' + e(value) + '</pre></details>',
+            )
+            .join(''),
+      );
+    },
+    resumeDesign: designPage,
     host: nodeView,
     closePanel: () => {
       el('nodePanel').innerHTML = '';
@@ -1065,6 +1421,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     template: async (v) => {
       source = templates[v];
       Object.assign(draft, {
+        design: undefined,
         kind: source.kind,
         profile: '',
         sku: '',
@@ -1079,6 +1436,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     repo: (v) => {
       source = sources[v];
       Object.assign(draft, {
+        design: undefined,
         name: source.environment,
         kind: 'vps',
         profile: '',
@@ -1129,7 +1487,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       listTypes();
     },
     review: async () => {
-      collect();
+      if (step === 1.5) readInspector();
+      else collect();
+      if (draft.design) await generated();
       if (
         !Number.isInteger(draft.count) ||
         draft.count < 1 ||

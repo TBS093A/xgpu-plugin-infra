@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from xgpu_infra.capacity import inspect_account
 from xgpu_infra.catalog import Profile, ServerType, fetch_types, profiles
 from xgpu_infra.comparison import Comparison
+from xgpu_infra.designer import Design
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.vault import Vault
 
@@ -27,6 +28,7 @@ class Environment(BaseModel):
     kind: Literal["vps", "kubespray"] = "vps"
     control_plane_sku: str = ""
     control_plane_count: int = 0
+    design: Design | None = None
     revision: int = Field(default=0, ge=0)
 
 
@@ -363,8 +365,10 @@ class ProjectCloud:
                 pool("control_plane", spec.control_plane_sku, spec.control_plane_count),
                 pool("worker", spec.sku, spec.count),
             ]
+        if spec.design:
+            spec.design.check(meta["provider"], spec.kind, spec.count, spec.control_plane_count)
         definition = {
-            **spec.model_dump(),
+            **spec.model_dump(exclude_none=True),
             "provider": meta["provider"],
             "location": meta["location"],
             "catalog_at": meta["refreshed_at"],

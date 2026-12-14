@@ -1,4 +1,4 @@
-# One VPC with a public subnet, the runner's key pair and the node security group, shared by the
+# One VPC with a configurable node subnet, the runner's key pair and the node security group, shared by the
 # AWS stacks. Inside the VPC every node reaches every other node; from outside only SSH (and,
 # for clusters, the Kubernetes API) is open.
 
@@ -51,9 +51,9 @@ resource "aws_internet_gateway" "this" {
 
 resource "aws_subnet" "nodes" {
   vpc_id                  = aws_vpc.this.id
-  cidr_block              = cidrsubnet(var.cidr, 4, 0)
+  cidr_block              = coalesce(var.node_cidr, cidrsubnet(var.cidr, min(4, 28 - tonumber(split("/", var.cidr)[1])), 0))
   availability_zone       = data.aws_availability_zones.available.names[0]
-  map_public_ip_on_launch = true
+  map_public_ip_on_launch = !local.nat
   tags                    = { Name = "${var.name}-nodes" }
 }
 
@@ -70,7 +70,7 @@ resource "aws_route_table" "public" {
 
 resource "aws_route_table_association" "nodes" {
   subnet_id      = aws_subnet.nodes.id
-  route_table_id = aws_route_table.public.id
+  route_table_id = local.nat ? aws_route_table.private[0].id : aws_route_table.public.id
 }
 
 resource "aws_key_pair" "runner" {

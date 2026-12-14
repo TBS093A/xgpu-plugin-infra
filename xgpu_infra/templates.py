@@ -105,4 +105,7 @@ def describe(template: Template, *, files: bool = False) -> dict[str, Any]:
             for path in sorted(stack.iterdir())
             if path.is_file() and path.suffix in (".tf", ".json")
         }
+        if template.provider == "aws":
+            for path in sorted((stack.parent / "modules" / "aws-network").glob("*.tf")):
+                out["files"]["../modules/aws-network/" + path.name] = path.read_text(encoding="utf-8")[:_PREVIEW_LIMIT]
     return out

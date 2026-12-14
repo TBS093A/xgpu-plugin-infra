@@ -41,6 +41,7 @@ class Network(BaseModel):
     provider: str
     location: str
     domain: str = Field(min_length=1, max_length=200)
+    jump_address: ipaddress.IPv4Address | None = None
 
 
 class Outputs(BaseModel):
@@ -116,6 +117,16 @@ def ansible_inventory(definition: dict[str, Any], template_id: str, outputs: Out
         "xgpu_environment": definition["name"],
         "xgpu_template": template_id,
     }
+    if outputs.network.jump_address:
+        if outputs.network.provider != "aws" or (definition.get("design") or {}).get("mode") != "nat":
+            raise ValueError("Unexpected bastion in inventory")
+        variables["ansible_ssh_common_args"] = (
+            '-o ProxyCommand="ssh -i /work/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes '
+            '-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/work/known_hosts '
+            f'-W %h:%p ubuntu@{outputs.network.jump_address}"'
+        )
+    elif (definition.get("design") or {}).get("mode") == "nat":
+        raise ValueError("Missing AWS bastion")
     children: dict[str, Any] = {}
     if cluster:
         planes = {h.name: {} for h in outputs.inventory if h.role == "control_plane"}

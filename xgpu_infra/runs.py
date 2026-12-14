@@ -30,7 +30,7 @@ from psycopg.rows import dict_row
 from pydantic import ValidationError
 
 from xgpu_infra import cluster as cluster_ops
-from xgpu_infra import enrollment, provisioned, runner_settings, templates
+from xgpu_infra import designer, enrollment, provisioned, runner_settings, templates
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.kubespray import PreflightError
@@ -373,6 +373,9 @@ def claim(store, backend):
             "token": None if row["template"] else policy.get("token"),
         }
         if row["template"]:
+            if definition.get("design"):
+                job["designer_hcl"] = designer.render(definition)
+                env.pop("TF_VAR_xgpu_environment")
             env["TF_VAR_ssh_public_key"] = public
             job["bundle"] = policy["bundle"]
             if apply or configure:

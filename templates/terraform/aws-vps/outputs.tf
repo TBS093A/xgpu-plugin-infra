@@ -4,7 +4,7 @@ output "inventory" {
     for i in aws_instance.node : {
       name            = i.tags["Name"]
       external_uid    = "aws-${i.id}"
-      address         = i.public_ip
+      address         = coalesce(i.public_ip, i.private_ip)
       private_address = i.private_ip
       role            = "vps"
       sku             = i.instance_type
@@ -14,8 +14,9 @@ output "inventory" {
 
 output "network" {
   value = {
-    provider = "aws"
-    location = local.env.location
-    domain   = "aws/${local.env.location}/${module.network.vpc_id}"
+    provider     = "aws"
+    jump_address = module.network.jump_address
+    location     = local.env.location
+    domain       = "aws/${local.env.location}/${module.network.vpc_id}"
   }
 }

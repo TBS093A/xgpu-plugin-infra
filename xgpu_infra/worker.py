@@ -236,6 +236,8 @@ class Job:
             raise ValueError("Template bundle changed")
         self.capture("cp", "-r", str(TEMPLATES / "terraform"), str(ROOT / "repo"))
         self.cwd = ROOT / "repo" / self.job["template"]
+        if self.job.get("designer_hcl"):
+            (self.cwd / "designer.auto.tfvars").write_text(self.job["designer_hcl"])
         self.log.write(f"template {self.job['template']} bundle {bundle[:12]}")
         return bundle[:40]
 

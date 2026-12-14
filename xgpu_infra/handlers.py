@@ -306,6 +306,10 @@ class StatementInput(_Input):
     statement: str = Field(min_length=1,max_length=1024)
 
 
+class ProposalInput(_Input):
+    proposal: str = Field(min_length=2, max_length=8192)
+
+
 class ImageInput(_Input):
     profile: str = Field(min_length=1, max_length=48)
 
@@ -412,6 +416,7 @@ OPERATIONS: dict[str, Handler] = {
     "infra.workspace_ui": Handler(NoInput, _ui_script("workspace.js")),
     "infra.workspace": Handler(NoInput, workspace.snapshot, (), _P),
     "infra.import_charges": Handler(StatementInput, charges.import_statement, (), Policy.SIGNED_PROJECT),
+    "infra.preview_design": Handler(ProposalInput, workspace.preview_design, (), _P),
     "infra.images": Handler(ImageInput, workspace.images, (), _P),
     "infra.provider_charges": Handler(ChargeInput, charges.refresh_cost, (), Policy.SIGNED_PROJECT),
     "infra.billing": Handler(NoInput, workspace.billing, (), _P),

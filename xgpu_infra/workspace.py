@@ -13,7 +13,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 from psycopg.rows import dict_row
 
-from xgpu_infra import runs, templates
+from xgpu_infra import designer, runs, templates
 from xgpu_infra.catalog import aws_client
 from xgpu_infra.environments import Environment, save_definition
 
@@ -151,6 +151,24 @@ def billing(ctx, _):
     }
 
 
+def specification(data):
+    fields = {k: v for k, v in data.items() if k in Environment.model_fields}
+    if "design" in fields:
+        if data.get("repo"):
+            raise ValueError("The Designer supports bundled templates only")
+        fields["design"] = designer.Design.model_validate_json(fields["design"])
+    return Environment.model_validate({**fields, "name": data["environment"]})
+
+
+def preview_design(ctx, inp):
+    data = json.loads(inp.proposal)
+    definition = ctx.cloud.definition(ctx.project_id, specification(data))
+    template = templates.for_environment(definition, data["template"])
+    if not definition.get("design"):
+        raise ValueError("Missing design")
+    return {"hcl": designer.render(definition), "template": template.id}
+
+
 def submit(ctx, inp):
     data = inp.data()
     pid = ctx.project_id
@@ -170,12 +188,7 @@ def submit(ctx, inp):
         if "profile" in data:
             if data.get("intent") != "plan":
                 raise ValueError("Edits require a new plan")
-            spec = Environment.model_validate(
-                {
-                    **{k: v for k, v in data.items() if k in Environment.model_fields},
-                    "name": data["environment"],
-                }
-            )
+            spec = specification(data)
             data["environment"] = spec.name
             if not data.get("repo"):
                 profile = next(
