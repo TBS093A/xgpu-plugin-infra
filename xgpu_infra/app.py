@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +21,10 @@ from xgpu_infra.collectors import (
 )
 from xgpu_infra.delegation import (
     DelegationAuthError,
+    DelegationClaims,
     extract_bearer_token,
     is_delegation_secret_required,
+    is_insecure_dev_mode,
     require_delegation_secret_on_startup,
     resolve_delegation_secret,
     verify_delegation_token,
@@ -28,14 +32,29 @@ from xgpu_infra.delegation import (
 from xgpu_infra.domain import ManagementMode
 from xgpu_infra.ports import (
     CoreInventoryPort,
+    CoreSyncUnavailableError,
+    DisabledCoreInventoryAdapter,
     FakeCoreInventoryAdapter,
     HttpCoreInventoryAdapter,
     InventoryStore,
     SqliteInventoryStore,
 )
-from xgpu_infra.service import InfraInventoryService, ObserveOnlyProtectionError
+from xgpu_infra.quarantine import (
+    ArtifactKind,
+    QuarantineNotConfiguredError,
+    QuarantinePathError,
+    QuarantineScanRequest,
+    resolve_quarantine_dir,
+    run_quarantine_scan,
+)
+from xgpu_infra.service import (
+    InfraInventoryService,
+    MachineOwnershipError,
+    ObserveOnlyProtectionError,
+)
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "plugin.manifest.json"
+logger = logging.getLogger(__name__)
 
 
 class OperationExecuteRequest(BaseModel):
@@ -48,15 +67,110 @@ def load_manifest() -> dict[str, Any]:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
+def build_core_adapter() -> CoreInventoryPort:
+    """The Core API when configured; the in-memory fake only in the explicit dev mode; else disabled.
+
+    Never a silent fake: without a Core API, imports and syncs fail with 503 instead of
+    reporting success for hosts that never reached Core.
+    """
+    core_url = (os.getenv("XGPU_CORE_URL") or "").strip()
+    if core_url:
+        return HttpCoreInventoryAdapter(core_url, os.getenv("XGPU_CORE_TOKEN", ""))
+    if is_insecure_dev_mode():
+        logger.warning("XGPU_CORE_URL is not set: inventory syncs go to an in-memory fake Core (dev mode)")
+        return FakeCoreInventoryAdapter()
+    logger.warning("XGPU_CORE_URL is not set: host import and inventory sync are disabled")
+    return DisabledCoreInventoryAdapter()
+
+
 def build_default_service() -> InfraInventoryService:
-    db_path = os.getenv("XGPU_INFRA_DB", ":memory:")
-    core_url = os.getenv("XGPU_CORE_URL")
-    core_token = os.getenv("XGPU_CORE_TOKEN", "")
-    store: InventoryStore = SqliteInventoryStore(db_path)
-    core: CoreInventoryPort = (
-        HttpCoreInventoryAdapter(core_url, core_token) if core_url else FakeCoreInventoryAdapter()
+    store: InventoryStore = SqliteInventoryStore(os.getenv("XGPU_INFRA_DB", ":memory:"))
+    return InfraInventoryService(store=store, core=build_core_adapter())
+
+
+def _optional_int(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"{field} must be an integer") from exc
+
+
+def _scoped_project_id(claims: DelegationClaims | None, requested: int | None) -> int | None:
+    """The project a call acts in: the delegation token's, when it names one.
+
+    A token pinned to a project scopes every read and write to it, whether or not the input repeats
+    ``project_id`` (a different one is already refused by the token verification).
+    """
+    if claims is not None and claims.project_id is not None:
+        return int(claims.project_id)
+    return requested
+
+
+def _collector_request(inp: dict[str, Any], project_id: int | None) -> CollectorProfileRequest:
+    return CollectorProfileRequest(
+        target_kind=TargetKind(str(inp["target_kind"])),
+        site=str(inp["site"]),
+        otlp_gateway_endpoint=str(inp["otlp_gateway_endpoint"]),
+        project_id=project_id,
+        has_nvidia_gpu=bool(inp.get("has_nvidia_gpu", False)),
+        scrape_interval_seconds=int(inp.get("scrape_interval_seconds", 15)),
+        buffer_max_mb=int(inp.get("buffer_max_mb", 256)),
     )
-    return InfraInventoryService(store=store, core=core)
+
+
+def _scan_request(inp: dict[str, Any]) -> QuarantineScanRequest:
+    return QuarantineScanRequest(
+        repo_url=str(inp["repo_url"]),
+        commit_sha=str(inp["commit_sha"]),
+        quarantine_dir=str(resolve_quarantine_dir(str(inp["quarantine_dir"]))),
+        artifact_kind=ArtifactKind(str(inp.get("artifact_kind", "repo"))),
+        adapter_version=str(inp.get("adapter_version", "1.0.0")),
+        runtime_profile=str(inp.get("runtime_profile", "untrusted_workload")),
+    )
+
+
+def _import_host(svc: InfraInventoryService, inp: dict[str, Any], project_id: int | None) -> dict[str, Any]:
+    machine, created = svc.import_host(
+        external_uid=str(inp["external_uid"]),
+        name=str(inp["name"]),
+        site=str(inp["site"]),
+        owner_project_id=project_id,
+        pool_id=_optional_int(inp.get("pool_id"), "pool_id"),
+        management_mode=ManagementMode(str(inp.get("management_mode", "observe-only"))),
+        online=bool(inp.get("online", True)),
+        address=inp.get("address"),
+        gpu=inp.get("gpu"),
+        cpu=inp.get("cpu"),
+        ram=str(inp.get("ram", "0")),
+        labels=inp.get("labels"),
+    )
+    return {"created": created, "machine": machine.to_dict()}
+
+
+@contextmanager
+def _domain_errors_as_http() -> Iterator[None]:
+    """One mapping of domain errors to HTTP statuses for operations and capabilities alike."""
+    try:
+        yield
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ObserveOnlyProtectionError, MachineOwnershipError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (QuarantineNotConfiguredError, CoreSyncUnavailableError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (ValueError, QuarantinePathError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _succeeded(step: str, output: Any, *steps: str) -> dict[str, Any]:
+    return {
+        "status": "SUCCEEDED",
+        "progress": 1.0,
+        "steps": [{"name": name, "status": "SUCCEEDED"} for name in (step, *steps)],
+        "output": output,
+    }
 
 
 def create_app(
@@ -91,17 +205,18 @@ def create_app(
         *,
         required_scopes: tuple[str, ...],
         project_id: int | None = None,
-    ) -> None:
+    ) -> DelegationClaims | None:
+        """Verify the Core delegation token; ``None`` only in the explicit insecure dev mode."""
         secret = resolve_delegation_secret(delegation_secret)
         if secret is None:
             if is_delegation_secret_required():
                 raise HTTPException(status_code=503, detail="Delegation secret is required in production")
-            return
+            return None
         token = extract_bearer_token(authorization)
         if not token:
             raise HTTPException(status_code=401, detail="Missing Bearer delegation token")
         try:
-            verify_delegation_token(
+            return verify_delegation_token(
                 token,
                 secret=secret,
                 expected_audience=manifest_doc["id"],
@@ -111,9 +226,22 @@ def create_app(
         except DelegationAuthError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    def _authorize(
+        authorization: str | None, required_scopes: tuple[str, ...], inp: dict[str, Any]
+    ) -> int | None:
+        """Authenticate the call and return the project it is scoped to (None: unscoped)."""
+        requested = _optional_int(inp.get("project_id"), "project_id")
+        claims = _enforce_delegation(authorization, required_scopes=required_scopes, project_id=requested)
+        return _scoped_project_id(claims, requested)
+
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "plugin_id": "xgpu-infra", "version": __version__}
+        return {
+            "status": "ok",
+            "plugin_id": "xgpu-infra",
+            "version": __version__,
+            "core_sync": getattr(svc.core, "sync_mode", "custom"),
+        }
 
     @app.get("/manifest")
     def manifest() -> dict[str, Any]:
@@ -126,115 +254,29 @@ def create_app(
     ) -> dict[str, Any]:
         op = body.operation_name
         inp = body.input or {}
-        pid = int(inp["project_id"]) if inp.get("project_id") is not None else None
-        _enforce_delegation(authorization, required_scopes=op_scopes.get(op, ()), project_id=pid)
-        try:
+        pid = _authorize(authorization, op_scopes.get(op, ()), inp)
+        with _domain_errors_as_http():
             if op == "infra.list_machines":
-                items = svc.list_machines(site=inp.get("site"), project_id=inp.get("project_id"))
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "list_machines", "status": "SUCCEEDED"}],
-                    # the counts feed the dashboard section's stat cards (manifest ui)
-                    "output": {
+                items = svc.list_machines(site=inp.get("site"), project_id=pid)
+                # the counts feed the dashboard section's stat cards (manifest ui)
+                return _succeeded(
+                    "list_machines",
+                    {
                         "items": items,
                         "site_count": len({m.get("site") for m in items}),
                         "online_count": sum(1 for m in items if m.get("online")),
                     },
-                }
-
+                )
             if op == "infra.import_host":
-                mode = ManagementMode(str(inp.get("management_mode", "observe-only")))
-                machine, created = svc.import_host(
-                    external_uid=str(inp["external_uid"]),
-                    name=str(inp["name"]),
-                    site=str(inp["site"]),
-                    owner_project_id=inp.get("project_id"),
-                    pool_id=inp.get("pool_id"),
-                    management_mode=mode,
-                    online=bool(inp.get("online", True)),
-                    address=inp.get("address"),
-                    gpu=inp.get("gpu"),
-                    cpu=inp.get("cpu"),
-                    ram=str(inp.get("ram", "0")),
-                    labels=inp.get("labels"),
-                )
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [
-                        {"name": "record_machine", "status": "SUCCEEDED"},
-                        {"name": "sync_core_api", "status": "SUCCEEDED"},
-                    ],
-                    "output": {"created": created, "machine": machine.to_dict()},
-                }
-
+                return _succeeded("record_machine", _import_host(svc, inp, pid), "sync_core_api")
             if op == "infra.sync_inventory":
-                summary = svc.sync_site(str(inp["site"]))
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "sync_site", "status": "SUCCEEDED"}],
-                    "output": summary,
-                }
-
+                return _succeeded("sync_site", svc.sync_site(str(inp["site"]), project_id=pid))
             if op == "infra.destroy_machine":
-                result = svc.destroy_machine(str(inp["external_uid"]))
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "destroy_machine", "status": "SUCCEEDED"}],
-                    "output": result,
-                }
-
+                return _succeeded("destroy_machine", svc.destroy_machine(str(inp["external_uid"]), project_id=pid))
             if op == "infra.render_collector_profile":
-                profile = render_collector_profile(
-                    CollectorProfileRequest(
-                        target_kind=TargetKind(str(inp["target_kind"])),
-                        site=str(inp["site"]),
-                        otlp_gateway_endpoint=str(inp["otlp_gateway_endpoint"]),
-                        project_id=inp.get("project_id"),
-                        has_nvidia_gpu=bool(inp.get("has_nvidia_gpu", False)),
-                        scrape_interval_seconds=int(inp.get("scrape_interval_seconds", 15)),
-                        buffer_max_mb=int(inp.get("buffer_max_mb", 256)),
-                    )
-                )
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "render_collector_profile", "status": "SUCCEEDED"}],
-                    "output": profile,
-                }
+                return _succeeded("render_collector_profile", render_collector_profile(_collector_request(inp, pid)))
             if op == "infra.scan_source":
-                from xgpu_infra.quarantine import (
-                    ArtifactKind,
-                    QuarantineScanRequest,
-                    run_quarantine_scan,
-                )
-
-                report = run_quarantine_scan(
-                    QuarantineScanRequest(
-                        repo_url=str(inp["repo_url"]),
-                        commit_sha=str(inp["commit_sha"]),
-                        quarantine_dir=str(inp["quarantine_dir"]),
-                        artifact_kind=ArtifactKind(str(inp.get("artifact_kind", "repo"))),
-                        adapter_version=str(inp.get("adapter_version", "1.0.0")),
-                        runtime_profile=str(inp.get("runtime_profile", "untrusted_workload")),
-                    )
-                )
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "quarantine_scan", "status": "SUCCEEDED"}],
-                    "output": report.to_dict(),
-                }
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ObserveOnlyProtectionError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
+                return _succeeded("quarantine_scan", run_quarantine_scan(_scan_request(inp)).to_dict())
         raise HTTPException(status_code=404, detail=f"Unsupported operation: {op}")
 
     @app.post("/capabilities/{capability_name}")
@@ -244,68 +286,21 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         body = payload or {}
-        pid = int(body["project_id"]) if body.get("project_id") is not None else None
-        _enforce_delegation(
-            authorization,
-            required_scopes=cap_scopes.get(capability_name, ()),
-            project_id=pid,
-        )
-        if capability_name == "infra.inventory.read":
-            return {
-                "sites": [s.to_dict() for s in svc.store.list_sites()],
-                "machines": svc.list_machines(site=body.get("site"), project_id=body.get("project_id")),
-            }
-        if capability_name == "infra.collector.profile":
-            return render_collector_profile(
-                CollectorProfileRequest(
-                    target_kind=TargetKind(str(body["target_kind"])),
-                    site=str(body["site"]),
-                    otlp_gateway_endpoint=str(body["otlp_gateway_endpoint"]),
-                    project_id=body.get("project_id"),
-                    has_nvidia_gpu=bool(body.get("has_nvidia_gpu", False)),
-                    scrape_interval_seconds=int(body.get("scrape_interval_seconds", 15)),
-                    buffer_max_mb=int(body.get("buffer_max_mb", 256)),
-                )
-            )
-        if capability_name == "infra.artifact.scan":
-            from xgpu_infra.quarantine import (
-                ArtifactKind,
-                QuarantineScanRequest,
-                run_quarantine_scan,
-            )
-
-            try:
-                report = run_quarantine_scan(
-                    QuarantineScanRequest(
-                        repo_url=str(body["repo_url"]),
-                        commit_sha=str(body["commit_sha"]),
-                        quarantine_dir=str(body["quarantine_dir"]),
-                        artifact_kind=ArtifactKind(str(body.get("artifact_kind", "repo"))),
-                        adapter_version=str(body.get("adapter_version", "1.0.0")),
-                        runtime_profile=str(body.get("runtime_profile", "untrusted_workload")),
-                    )
-                )
-                return report.to_dict()
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if capability_name == "infra.host.import":
-            mode = ManagementMode(str(body.get("management_mode", "observe-only")))
-            machine, created = svc.import_host(
-                external_uid=str(body["external_uid"]),
-                name=str(body["name"]),
-                site=str(body["site"]),
-                owner_project_id=body.get("project_id"),
-                management_mode=mode,
-                online=bool(body.get("online", True)),
-            )
-            return {"created": created, "machine": machine.to_dict()}
-        if capability_name == "infra.machine.destroy":
-            try:
-                return svc.destroy_machine(str(body["external_uid"]))
-            except ObserveOnlyProtectionError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            except KeyError as exc:
-                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        pid = _authorize(authorization, cap_scopes.get(capability_name, ()), body)
+        with _domain_errors_as_http():
+            if capability_name == "infra.inventory.read":
+                return {
+                    "sites": svc.list_sites(project_id=pid),
+                    "machines": svc.list_machines(site=body.get("site"), project_id=pid),
+                }
+            if capability_name == "infra.collector.profile":
+                return render_collector_profile(_collector_request(body, pid))
+            if capability_name == "infra.artifact.scan":
+                return run_quarantine_scan(_scan_request(body)).to_dict()
+            if capability_name == "infra.host.import":
+                return _import_host(svc, body, pid)
+            if capability_name == "infra.machine.destroy":
+                return svc.destroy_machine(str(body["external_uid"]), project_id=pid)
         raise HTTPException(status_code=404, detail=f"Unknown capability: {capability_name}")
 
     return app

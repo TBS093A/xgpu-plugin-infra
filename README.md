@@ -16,6 +16,25 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
 
 - `XGPU_DELEGATION_SECRET` is **required**: the plugin refuses to start without it. It must equal `XGPU_DELEGATION_SECRET` of XGPU Core (a key used only for delegation, never Core's `SECRET_KEY`).
 - `XGPU_PLUGIN_INSECURE_DEV_MODE=true` skips token verification for local development only; it is ignored when `XGPU_ENV=production`.
+- Project isolation follows the token: a token pinned to a project scopes every read and write to that
+  project (list, sync, import, destroy), whether or not the input repeats `project_id`. A machine of
+  another project is "not found" for destroy and a `409` for re-import.
+
+## Core sync (never a silent fake)
+
+- `XGPU_CORE_URL` + `XGPU_CORE_TOKEN` (both required together): imports and syncs go to Core's
+  `POST /compute/v1/import-host`.
+- Without `XGPU_CORE_URL`, `infra.import_host` / `infra.sync_inventory` answer `503` instead of
+  reporting hosts that never reached Core; the in-memory fake Core is used only in the explicit
+  insecure dev mode. `GET /health` reports which one is active as `core_sync`
+  (`core-api` | `fake` | `disabled`).
+
+## Quarantine scans
+
+- `quarantine_dir` is resolved inside `XGPU_INFRA_QUARANTINE_ROOT` (relative to it, or absolute
+  inside it; `..` and symlinks cannot leave it). Without the root, scans answer `503`.
+- Symlinks are never followed (reported in `coverage.skipped_symlinks`), files above 5 MiB are
+  reported unsupported, and more than 20 000 files make the scan `PARTIAL` — never `CLEAN`.
 
 ## Running as a container
 
@@ -24,7 +43,9 @@ listens on port 8000. Environment:
 
 - `XGPU_DELEGATION_SECRET`: the backend's delegation key (required).
 - `XGPU_INFRA_DB` (default `/data/infra.db`, a volume): the inventory database.
-- `XGPU_CORE_URL` / `XGPU_CORE_TOKEN` (optional): push the inventory to the xgpu Core API.
+- `XGPU_CORE_URL` / `XGPU_CORE_TOKEN`: push the inventory to the xgpu Core API (without them host
+  import and sync are disabled, see above).
+- `XGPU_INFRA_QUARANTINE_ROOT` (default `/data/quarantine`): the only directory scans may read.
 
 ```bash
 docker run -d -p 8000:8000 -e XGPU_DELEGATION_SECRET=... ghcr.io/tbs093a/xgpu-plugin-infra:latest

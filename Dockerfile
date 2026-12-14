@@ -9,13 +9,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    XGPU_INFRA_DB=/data/infra.db
+    XGPU_INFRA_DB=/data/infra.db \
+    XGPU_INFRA_QUARANTINE_ROOT=/data/quarantine
 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin plugin \
-    && mkdir /data && chown plugin /data
+    && mkdir -p /data/quarantine && chown -R plugin /data
 COPY plugin.manifest.json .
 COPY xgpu_infra ./xgpu_infra
 

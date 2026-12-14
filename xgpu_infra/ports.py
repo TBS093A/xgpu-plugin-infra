@@ -22,16 +22,38 @@ class CoreImportResult:
     agent_token_issued: bool = False
 
 
+class CoreSyncUnavailableError(RuntimeError):
+    """Raised when inventory would be synced to Core but no Core API is configured."""
+
+
 class CoreInventoryPort(Protocol):
     """Versioned Core API boundary — xgpu-infra NEVER writes directly to Core PG tables (ADR A05)."""
 
+    # "core-api" (a real Core), "fake" (in-memory, development and tests) or "disabled"
+    sync_mode: str
+
     def import_host(self, machine: Machine) -> CoreImportResult: ...
+
+
+class DisabledCoreInventoryAdapter:
+    """No Core API configured: refuse to sync instead of pretending that it worked (fail closed)."""
+
+    sync_mode = "disabled"
+
+    def import_host(self, machine: Machine) -> CoreImportResult:
+        raise CoreSyncUnavailableError(
+            "Core inventory sync is not configured: set XGPU_CORE_URL and XGPU_CORE_TOKEN"
+        )
 
 
 class HttpCoreInventoryAdapter:
     """Calls XGPU Core ``POST /compute/v1/import-host`` using a scoped service-account token."""
 
+    sync_mode = "core-api"
+
     def __init__(self, core_base_url: str, bearer_token: str, timeout_seconds: float = 10.0) -> None:
+        if not bearer_token.strip():
+            raise ValueError("XGPU_CORE_TOKEN must be set together with XGPU_CORE_URL")
         self.core_base_url = core_base_url.rstrip("/")
         self.bearer_token = bearer_token
         self.timeout_seconds = timeout_seconds
@@ -55,6 +77,8 @@ class HttpCoreInventoryAdapter:
 
 class FakeCoreInventoryAdapter:
     """Deterministic in-memory Core API stub for unit/contract testing."""
+
+    sync_mode = "fake"
 
     def __init__(self) -> None:
         self._by_uid: dict[str, dict[str, Any]] = {}
