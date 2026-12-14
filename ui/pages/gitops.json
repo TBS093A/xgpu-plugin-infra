@@ -1,0 +1,38 @@
+{
+  "id": "gitops",
+  "label": "GitOps & CI",
+  "icon": "fa-code-branch",
+  "lead": "Review generated workflows and track project pipeline runs.",
+  "layout": [
+    {
+      "type": "stack",
+      "props": {
+        "view": "gitops",
+        "hierarchy": true,
+        "integrations": [],
+        "operation": "infra.workspace_ui",
+        "operations": [
+          "infra.ci_reports",
+          "infra.preview_pipeline"
+        ],
+        "actions": [
+          {
+            "operation": "infra.publish_pipeline"
+          },
+          {
+            "operation": "infra.sync_pipeline"
+          }
+        ],
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "frame": {
+          "title": "GitOps & CI",
+          "height": 955,
+          "version": 2
+        }
+      },
+      "children": []
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.21.0",
+  "version": "1.22.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1764,6 +1764,92 @@
       "output_schema": {
         "type": "object"
       }
+    },
+    {
+      "name": "infra.ci_reports",
+      "summary": "Project pipeline reports and repository binding",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.preview_pipeline",
+      "summary": "Review HCL and GitHub workflow files",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.publish_pipeline",
+      "summary": "Open a draft pull request for a reviewed environment bundle",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "digest"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "infra.sync_pipeline",
+      "summary": "Refresh project runs from GitHub Actions",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object"
+      }
     }
   ],
   "ui": {
@@ -1833,7 +1919,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "q6ALwAssm7d5oX8YkXD23RFIrpE3dCQdHum0pAhHm7Y="
+                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1892,7 +1978,46 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "q6ALwAssm7d5oX8YkXD23RFIrpE3dCQdHum0pAhHm7Y="
+                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
+                  }
+                },
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "gitops",
+            "label": "GitOps & CI",
+            "icon": "fa-code-branch",
+            "lead": "Review generated workflows and track project pipeline runs.",
+            "layout": [
+              {
+                "type": "stack",
+                "props": {
+                  "view": "gitops",
+                  "hierarchy": true,
+                  "integrations": [],
+                  "operation": "infra.workspace_ui",
+                  "operations": [
+                    "infra.ci_reports",
+                    "infra.preview_pipeline"
+                  ],
+                  "actions": [
+                    {
+                      "operation": "infra.publish_pipeline"
+                    },
+                    {
+                      "operation": "infra.sync_pipeline"
+                    }
+                  ],
+                  "input": {
+                    "project_id": "{{project_id}}"
+                  },
+                  "frame": {
+                    "title": "GitOps & CI",
+                    "height": 955,
+                    "version": 2,
+                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
                   }
                 },
                 "children": []
@@ -1933,7 +2058,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "q6ALwAssm7d5oX8YkXD23RFIrpE3dCQdHum0pAhHm7Y="
+                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -1980,7 +2105,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "q6ALwAssm7d5oX8YkXD23RFIrpE3dCQdHum0pAhHm7Y="
+                    "sha256": "9bReQ9Z2sNxq8dEfKEm+ziD5iQ4lBqFVWTvhV8XAZjI="
                   }
                 },
                 "children": []

@@ -780,6 +780,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
   async function load() {
     clearTimeout(timer);
     const op = ctx.view === 'billing' ? 'billing' : 'workspace';
+    if (ctx.view === 'gitops') return gitops();
     if (ctx.view === 'settings') return settings();
     projects = ctx.aggregate ? await xgpu.readScope() : [{ ...ctx, output: await read(op) }];
     if (ctx.view === 'billing') return billing();
@@ -793,7 +794,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.21.0',
+      'Infrastructure · 1.22.0',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -1576,7 +1577,136 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           removed.map((h) => h.name).join(', ')
         : workers.length + ' in inventory → ' + n + ' requested. Review Terraform changes before applying.';
   }
+  let ci, review;
+  async function gitops() {
+    ci = await read('ci_reports');
+    const repo = ci.repository;
+    header('GitOps & CI', btn('refresh', 'Refresh') + (repo?.connected ? btn('syncCI', 'Sync GitHub') : ''));
+    const sources = [
+      ...ci.environments.map((n) => ['env/' + n, n]),
+      ...ci.templates.map((t) => ['example/' + t, 'Example · ' + t]),
+    ];
+    const unique = (key) => [...new Set(ci.runs.map((r) => r[key]))].map((v) => [v, v]);
+    show(
+      '<section><header><h3>' +
+        e(repo?.repo || 'No repository connected') +
+        '</h3>' +
+        tag(repo ? repo.scope + ' · ' + repo.branch : 'Preview only') +
+        '</header><p class="muted">' +
+        (repo?.connected
+          ? 'Review changes before opening a draft pull request.'
+          : repo
+            ? 'Callback reports enabled. Configure a repository token for publication and sync.'
+            : 'An operator can bind a dedicated repository or allow projects to share a group repository.') +
+        '</p>' +
+        '<div class="row">' +
+        pick('ciSource', 'Environment or template', sources, sources[0]?.[0]) +
+        btn('reviewCI', 'Review files', 'primary') +
+        '</div>' +
+        ci.changes.map((c) => '<small>' + e(c.environment) + ' · PR #' + e(c.pr) + '</small>').join('') +
+        '</section>' +
+        '<section><header><h3>Pipeline reports</h3><div class="row">' +
+        pick('ciEnv', 'Environment', [['', 'All'], ...unique('environment')], '') +
+        pick('ciStage', 'Stage', [['', 'All'], ...unique('stage')], '') +
+        '</div></header><div id="ciTable"></div></section>',
+    );
+    el('ciEnv').onchange = el('ciStage').onchange = ciTable;
+    ciTable();
+  }
+  function ciTable() {
+    const runs = ci.runs.filter(
+      (r) =>
+        (!el('ciEnv').value || el('ciEnv').value === r.environment) &&
+        (!el('ciStage').value || el('ciStage').value === r.stage),
+    );
+    const completed = runs.filter((r) => r.finished);
+    const metric = (label, value) =>
+      '<article><small>' + label + '</small><strong>' + value + '</strong></article>';
+    el('ciTable').innerHTML = runs.length
+      ? '<div class="grid">' +
+        metric('Attempts', runs.length) +
+        metric('Passed', completed.filter((r) => r.status === 'success').length) +
+        metric('Failed', completed.filter((r) => ['failure', 'timed_out'].includes(r.status)).length) +
+        metric('In progress', runs.length - completed.length) +
+        '</div>' +
+        table(
+          ['Environment', 'Stage', 'Result', 'PR / SHA', 'Elapsed', 'Updated · UTC', 'Run'],
+          runs.map(
+            (r, i) =>
+              '<tr><td>' +
+              e(r.environment) +
+              '</td><td>' +
+              e(r.stage) +
+              '</td><td>' +
+              tag(r.status) +
+              '</td><td>' +
+              e((r.pr ? '#' + r.pr + ' · ' : '') + r.revision.slice(0, 8)) +
+              '</td><td>' +
+              e(r.finished ? r.duration + 's' : '—') +
+              '</td><td>' +
+              e(r.updated) +
+              '</td><td>' +
+              btn('ciRun', '#' + r.run_id + ' / ' + r.attempt, '', r.run_id) +
+              '</td></tr>',
+          ),
+        ) +
+        '<small>Latest 100 reported attempts · elapsed includes queue time</small><div id="ciUrl"></div>'
+      : '<p>No matching runs reported.</p>';
+  }
+  async function reviewCI() {
+    const source = el('ciSource').value;
+    review = { ...(await read('preview_pipeline', { source })), source };
+    header('Review · ' + review.root, btn('gitops', '← Reports'));
+    const paths = Object.keys(review.files).sort();
+    show(
+      '<section><header><h3>Pipeline v' +
+        e(review.version) +
+        ' · ' +
+        paths.length +
+        ' files</h3>' +
+        tag(review.example ? 'Example only' : 'Saved environment') +
+        '</header><p>Pre-merge validates Terraform. Post-merge records the revision. Release records checksums. No cloud apply.</p>' +
+        pick(
+          'ciPath',
+          'File',
+          paths.map((p) => [p, p]),
+          paths.find((p) => p.endsWith('-pre-merge.yml')),
+        ) +
+        '<pre id="ciCode"></pre><footer><small>' +
+        e(ci.repository?.repo || 'Preview') +
+        ' · ' +
+        e(review.digest.slice(0, 12)) +
+        '</small>' +
+        (!review.example && ci.repository?.connected ? btn('publishCI', 'Open draft PR', 'primary') : '') +
+        '</footer></section>',
+    );
+    const file = () => {
+      el('ciCode').textContent = review.files[el('ciPath').value];
+    };
+    el('ciPath').onchange = file;
+    file();
+  }
   const actions = {
+    gitops,
+    reviewCI,
+    ciRun: (id) => {
+      el('ciUrl').innerHTML = input(
+        'ciLink',
+        'GitHub Actions URL',
+        'https://github.com/' + ci.repository.repo + '/actions/runs/' + id,
+        'readonly',
+      );
+      el('ciLink').select();
+    },
+    syncCI: async () => {
+      await write('sync_pipeline', {});
+      await gitops();
+    },
+    publishCI: async () => {
+      await write('publish_pipeline', { source: review.source, digest: review.digest });
+      await gitops();
+    },
+
     startDraft: async (v) => {
       if (ctx.aggregate) return;
       if (mode !== 'create') await wizard();

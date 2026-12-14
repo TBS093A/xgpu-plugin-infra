@@ -20,7 +20,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from xgpu_infra import __version__, runs, templates, tfhttp
+from xgpu_infra import __version__, gitops, runs, templates, tfhttp
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.delegation import (
     DelegationAuthError,
@@ -207,6 +207,7 @@ def create_app(
     cap_scopes = _scopes_by_name(manifest_doc.get("capabilities", []))
     app.state.infra_service = svc
     tfhttp.install(app, svc.store)
+    gitops.install(app, svc.store)
     runs.install(app, svc)
 
     def _enforce_delegation(

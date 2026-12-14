@@ -378,3 +378,45 @@ state inventory or a prediction of provider changes. Drafts omit GPU-dependent
 software until sizing. Connected previews and new design runs use the same
 graph builder and resolved workload versions. Graph schema 1 represents edges
 from prerequisite to dependent. Canvas coordinates do not affect the graph.
+
+### GitOps and CI reports
+
+**GitOps & CI** previews the bundled HCL, provider locks, shared modules and
+three GitHub Actions workflows. Examples are read-only. For a saved Designer
+environment the plugin recomputes the reviewed digest before opening a draft
+PR. It creates a feature branch in an existing initialized repository. It
+does not merge, publish cloud credentials, apply changes or migrate state.
+Review existing files under the generated paths in the PR before merging.
+
+Provision an operator-owned /data/gitops.json in the plugin container, mode
+0600, as an array of bindings. Supply a distinct random webhook secret for
+each repository. Prefer a read-only secret mount. The following is a schema
+example with placeholders, not a credential.
+
+    [{"repo":"org/team-infra","repo_id":123,"scope":"group","projects":[7,9],
+      "branch":"main","secret":"<random webhook secret, at least 32 characters>"}]
+
+Use scope project with a single ID for a dedicated repository. Each project
+belongs to at most one binding. Group membership is an explicit operator
+allowlist, not synchronized from Tower. Shared Git readers can read the entire
+repository. Use different repos for different trust boundaries. Paths are
+projects/<id>/environments/<name> and workflow names start with
+xgpu-p<id>-<environment>-. Pre-merge validates with the backend disabled,
+post-merge records the revision, and matching xgpu-p<id>-<environment>-v*
+tags generate a checksum summary. No CI job gets cloud credentials.
+
+For in-app publication and manual sync, provision a repository-limited token
+as the optional token field via the protected mount. Enable Actions read and
+Contents, Workflows and Pull requests write. No token is needed for reports
+delivered to POST /hooks/github. Subscribe to workflow_run as application/json
+using the binding secret. The plugin checks the raw body signature and the
+repository ID and name. The latest status is stored per project, repository,
+run and attempt. A stale delivery cannot reopen a finished attempt.
+
+On local Docker hosts without inbound HTTPS, use the host GitHub CLI account
+with bash ci-relay.sh org/team-infra (or append --once). INFRA_CONTAINER
+overrides the Compose container name. The relay polls the last 100 runs every
+120 seconds, sends only run metadata through docker exec and signs callbacks
+inside the plugin container. It does not forward the CLI token. Use a host
+service manager for startup after reboot. Reports are informational and grant
+no deployment approval.
