@@ -14,6 +14,7 @@ from xgpu_infra.catalog import Profile, ServerType, fetch_types, profiles
 from xgpu_infra.comparison import Comparison
 from xgpu_infra.designer import Design, check_worker_subnet
 from xgpu_infra.domain import AllocationConflict
+from xgpu_infra.group_profiles import GROUP_BASE
 from xgpu_infra.vault import Vault
 
 
@@ -229,6 +230,7 @@ class ProjectCloud:
                 snapshot = {}
             rows = snapshot.get("types", [])
             yield {
+                "scope": "group" if revision >= GROUP_BASE else "project" if revision else "operator",
                 **meta, "refreshed_at": snapshot.get("refreshed_at"), "type_count": len(rows),
                 "status": freshness(snapshot.get("refreshed_at"), CATALOG_SECONDS) if rows else "Ready to connect",
             }, rows

@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from xgpu_infra import group_profiles
 from xgpu_infra.catalog import CatalogError, Profile, fetch_types, profiles
 from xgpu_infra.domain import AllocationConflict
 
@@ -86,20 +87,38 @@ class Vault:
         self.store = store
         self.envelope = Envelope()
 
-    def records(self, pid):
+    def _decode(self, pid, scope=None):
         result = {}
-        for name, revision, encrypted in self.store.credentials(pid):
+        rows = self.store.credentials(pid) if scope is None else self.store.group_records(pid,scope)
+        for name, revision, encrypted in rows:
             try:
                 payload = b64decode(encrypted, validate=True)
-                raw = _cipher().decrypt(payload[:12], payload[12:], _aad(pid, name, revision))
-                result[name] = (revision, Profile.model_validate_json(raw))
+                raw = _cipher().decrypt(payload[:12], payload[12:], _aad(scope.key if scope else pid, name, revision))
+                result[name] = (revision, Profile.model_validate_json(raw).model_copy(update={"project_id":pid}))
             except (ValueError, KeyError, TypeError, OSError, InvalidTag, CatalogError, AttributeError):
                 raise CatalogError("Cloud vault unavailable") from None
         return result
 
-    def save(self, pid, data):
+    def records(self, pid):
+        result = {}
+        scope = self.store.group_scope(pid) if hasattr(self.store,"group_scope") else None
+        if scope:
+            reserved=profiles(pid)
+            for name,(rev,profile) in self._decode(pid,scope).items():
+                if name not in reserved:
+                    result[name]=(scope.revision(rev),profile)
+        result.update(self._decode(pid))
+        return result
+
+    def metadata(self,pid,scope=None):
+        return [{"profile":name,"provider":profile.provider,"location":profile.location,"credential_revision":rev}
+            for name,(rev,profile) in self._decode(pid,scope).items()]
+
+    def save(self, pid, data, scope=None, actor=None):
         try:
-            values = self.envelope.open(pid, data)
+            values = self.envelope.open((pid,scope.key,actor) if scope else pid, data)
+            if scope and values.get("scope_id")!=scope.key:
+                raise ValueError
             provider = values["provider"]
             revision = int(values["revision"])
             if revision < 0:
@@ -116,11 +135,12 @@ class Vault:
             if profile.name in profiles(pid):
                 raise ValueError
             nonce = os.urandom(12)
-            aad = _aad(pid, profile.name, revision + 1)
+            aad = _aad(scope.key if scope else pid, profile.name, revision + 1)
             encrypted = b64encode(nonce + _cipher().encrypt(nonce, json.dumps(raw).encode(), aad)).decode()
             rows = fetch_types(profile)
         except (ValueError, KeyError, TypeError, OSError, InvalidTag, CatalogError, AttributeError):
             raise CatalogError("Could not verify credentials or decrypt submission") from None
-        if not self.store.write_credentials(pid, profile.name, revision, encrypted):
+        saved = group_profiles.write(self.store,pid,actor,scope,profile.name,revision,encrypted) if scope else self.store.write_credentials(pid, profile.name, revision, encrypted)
+        if not saved:
             raise AllocationConflict("Refresh credential revision before replacing")
         return {"profile": profile.name, "revision": revision + 1, "verified_types": len(rows)}

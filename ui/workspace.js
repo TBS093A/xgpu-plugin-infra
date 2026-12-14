@@ -780,7 +780,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
   async function load() {
     clearTimeout(timer);
     const op = ctx.view === 'billing' ? 'billing' : 'workspace';
-    if (ctx.view === 'gitops') return gitops();
+    if (ctx.view === 'gitops') return ctx.aggregate ? scopeGitops() : gitops();
     if (ctx.view === 'settings') return settings();
     projects = ctx.aggregate ? await xgpu.readScope() : [{ ...ctx, output: await read(op) }];
     if (ctx.view === 'billing') return billing();
@@ -794,7 +794,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.23.0',
+      'Infrastructure · 1.24.0',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -1319,6 +1319,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
             (p) =>
               '<article><h3>' +
               e(p.profile) +
+              ' ' +
+              tag(p.scope || 'project') +
               '</h3><small>' +
               e(p.provider) +
               ' · ' +
@@ -1329,7 +1331,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               btn('connect', 'Refresh catalog', '', p.profile) +
               '</article>',
           )
-          .join('') || '<article>Use the encrypted form below to connect your first cloud account.</article>') +
+          .join('') ||
+          '<article>Use the encrypted forms below for project or group keys. A matching project profile overrides the group profile.</article>') +
         '</div><section><h3>Training VPS & GPU workers · agent enrollment</h3><div class="grid">' +
         input(
           'towerUrl',
@@ -1578,6 +1581,114 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         : workers.length + ' in inventory → ' + n + ' requested. Review Terraform changes before applying.';
   }
   let ci, review;
+  function github(repo, suffix, title) {
+    const url = 'https://github.com/' + repo + suffix;
+    return xgpu.openLink ? btn('externalLink', title + ' ↗', '', url) : '<small>' + e(url) + '</small>';
+  }
+  function mappedInfrastructure(data) {
+    return (
+      '<section><header><h3>Repository infrastructure</h3>' +
+      tag(data.mappings.length + ' mapped') +
+      '</header>' +
+      (data.mappings
+        .map((m) => {
+          const d = m.definition;
+          return (
+            '<article><header><h3>' +
+            e(m.environment) +
+            '</h3>' +
+            tag(m.origin) +
+            '</header><small>' +
+            e(m.repo + ' / ' + m.directory) +
+            '</small>' +
+            '<p>' +
+            e(m.stacks.join(' · ')) +
+            '</p>' +
+            (d
+              ? '<p>' +
+                e([d.provider, d.location, d.kind, d.nodes + ' nodes'].join(' · ')) +
+                ' · ' +
+                e(money(d.monthly_net, d.currency)) +
+                ' / mo est.</p>'
+              : '<p class="muted">Repository only · no saved environment in Infra</p>') +
+            '<div class="row">' +
+            (m.ref ? github(m.repo, '/tree/' + m.ref + '/' + m.directory, 'Open HCL') : '') +
+            (m.pr ? github(m.repo, '/pull/' + m.pr, 'PR #' + m.pr) : '') +
+            '</div>' +
+            (m.plans.length
+              ? '<details><summary>Terraform history · ' +
+                m.plans.length +
+                '</summary>' +
+                m.plans
+                  .map(
+                    (p) =>
+                      '<h3>' +
+                      e(p.created + ' UTC · ' + p.intent + ' · ' + p.status) +
+                      '</h3><small>' +
+                      e(p.stack + ' · definition v' + p.revision) +
+                      '</small><pre>' +
+                      e(p.preview || 'No plan available') +
+                      '</pre>',
+                  )
+                  .join('') +
+                '</details>'
+              : '') +
+            '</article>'
+          );
+        })
+        .join('') ||
+        '<p class="muted">No approved source, generated pull request or verified infrastructure directory.</p>') +
+      '</section>'
+    );
+  }
+  function scanReport(run) {
+    const findings = run.evidence?.findings;
+    if (!findings) return '<small>—</small>';
+    const titles = { 'AWS-0107': 'Unrestricted network ingress', 'AWS-0164': 'Automatic public IP assignment' };
+    return (
+      '<details><summary>' +
+      e(
+        findings.length
+          ? ['CRITICAL', 'HIGH']
+              .map((k) => [k, findings.filter((x) => x.severity === k).length])
+              .filter((x) => x[1])
+              .map(([k, n]) => n + ' ' + k)
+              .join(' · ')
+          : 'No reported findings',
+      ) +
+      '</summary>' +
+      findings
+        .map(
+          (item) =>
+            '<p>' +
+            e(item.id + ' · ' + item.severity) +
+            '</p><small>' +
+            e(titles[item.id] || 'See check in workflow log') +
+            '</small>',
+        )
+        .join('') +
+      (run.evidence.truncated ? '<small>First 100 findings</small>' : '') +
+      '</details>'
+    );
+  }
+  async function scopeGitops() {
+    header('GitOps · project repositories', btn('refresh', 'Refresh'));
+    const rows = await xgpu.readScope();
+    show(
+      rows
+        .map(
+          (row) =>
+            '<section><header><h3>' +
+            e(row.group + ' / ' + row.project) +
+            '</h3>' +
+            (row.output?.repository ? github(row.output.repository.repo, '', row.output.repository.repo) : '') +
+            '</header>' +
+            (row.output ? mappedInfrastructure(row.output) : '<p>Unable to load project.</p>') +
+            '</section>',
+        )
+        .join(''),
+    );
+  }
   let ciDraft;
   function pipelineOptions() {
     const versions = ci.registry.versions;
@@ -1648,7 +1759,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     const unique = (key) => [...new Set(ci.runs.map((r) => r[key]))].map((v) => [v, v]);
     show(
       '<section><header><h3>' +
-        e(repo?.repo || 'No repository connected') +
+        (repo ? github(repo.repo, '', repo.repo) : 'No repository connected') +
         '</h3>' +
         tag(repo ? repo.scope + ' · ' + repo.branch : 'Preview only') +
         '</header><p class="muted">' +
@@ -1666,6 +1777,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         '</footer><small>Defaults apply to future previews. Existing workflows change only after a pull request is merged.</small>' +
         ci.changes.map((c) => '<small>' + e(c.environment) + ' · PR #' + e(c.pr) + '</small>').join('') +
         '</section>' +
+        mappedInfrastructure(ci) +
         '<section><header><h3>Pipeline reports</h3><div class="row">' +
         pick('ciEnv', 'Environment', [['', 'All'], ...unique('environment')], '') +
         pick('ciStage', 'Stage', [['', 'All'], ...unique('stage')], '') +
@@ -1695,7 +1807,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         metric('In progress', runs.length - completed.length) +
         '</div>' +
         table(
-          ['Environment', 'Stage', 'Result', 'PR / SHA', 'Elapsed', 'Updated · UTC', 'Run'],
+          ['Environment', 'Stage', 'Result', 'Trivy', 'PR / SHA', 'Elapsed', 'Updated · UTC', 'Run'],
           runs.map(
             (r, i) =>
               '<tr><td>' +
@@ -1705,13 +1817,16 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               '</td><td>' +
               tag(r.status) +
               '</td><td>' +
-              e((r.pr ? '#' + r.pr + ' · ' : '') + r.revision.slice(0, 8)) +
+              scanReport(r) +
+              '</td><td>' +
+              (r.pr ? github(ci.repository.repo, '/pull/' + r.pr, '#' + r.pr) : '') +
+              e(r.revision.slice(0, 8)) +
               '</td><td>' +
               e(r.finished ? r.duration + 's' : '—') +
               '</td><td>' +
               e(r.updated) +
               '</td><td>' +
-              btn('ciRun', '#' + r.run_id + ' / ' + r.attempt, '', r.run_id) +
+              github(ci.repository.repo, '/actions/runs/' + r.run_id, '#' + r.run_id + ' / ' + r.attempt) +
               '</td></tr>',
           ),
         ) +
@@ -1774,15 +1889,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       status('Project defaults saved · revision ' + ci.registry.revision);
     },
     reviewCI,
-    ciRun: (id) => {
-      el('ciUrl').innerHTML = input(
-        'ciLink',
-        'GitHub Actions URL',
-        'https://github.com/' + ci.repository.repo + '/actions/runs/' + id,
-        'readonly',
-      );
-      el('ciLink').select();
-    },
+    externalLink: (url) => xgpu.openLink(url),
     syncCI: async () => {
       await write('sync_pipeline', {});
       await gitops();

@@ -14,7 +14,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, SecretStr, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 
-from xgpu_infra import pipeline_registry, pipelines, templates
+from xgpu_infra import pipeline_registry, pipelines, repository_map, templates
 from xgpu_infra.github_pr import open_pr
 
 DDL = """
@@ -199,7 +199,7 @@ def record(db, b, run, pid=None):
         None,
     )
     db.execute(
-        """INSERT INTO ci_reports VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """INSERT INTO ci_reports(project_id,repo_id,run_id,attempt,environment,stage,revision,status,pr,started,updated,finished) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT (project_id,repo_id,run_id,attempt) DO UPDATE SET
         status=excluded.status,updated=excluded.updated,finished=excluded.finished,pr=coalesce(excluded.pr,ci_reports.pr)
         WHERE NOT ci_reports.finished AND excluded.updated>=ci_reports.updated""",
@@ -218,6 +218,7 @@ def record(db, b, run, pid=None):
             done,
         ),
     )
+    repository_map.attach(db,run,project,b.repo_id)
     return True
 
 
@@ -266,7 +267,8 @@ def install(app, store):
 def reports(ctx, _):
     pid = ctx.project_id
     b = binding(pid)
-    envs = [d["name"] for d in ctx.cloud.environments(pid) if d.get("design")]
+    definitions=ctx.cloud.environments(pid)
+    envs = [d["name"] for d in definitions if d.get("design")]
     result = {
         "environments": envs,
         "registry": pipeline_registry.current(ctx),
@@ -275,7 +277,12 @@ def reports(ctx, _):
         "changes": [],
         "repository": None,
     }
+    with ctx.svc.store.state_connection() as db:
+        plans=db.cursor(row_factory=dict_row).execute("""SELECT environment,stack,revision,intent,status,preview,sha,
+            to_char(created AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') AS created
+            FROM tf_runs WHERE project_id=%s AND intent IN ('plan','drift','destroy') ORDER BY created DESC LIMIT 50""",(pid,)).fetchall()
     if not b:
+        result["mappings"]=repository_map.mappings(pid,definitions,result,plans)
         return result
     result["repository"] = {
         "repo": b.repo,
@@ -286,7 +293,7 @@ def reports(ctx, _):
     with ctx.svc.store.state_connection() as db:
         cursor = db.cursor(row_factory=dict_row)
         result["runs"] = cursor.execute(
-            """SELECT run_id,attempt,environment,stage,revision,status,pr,finished,
+            """SELECT run_id,attempt,environment,stage,revision,status,pr,finished,evidence,
         to_char(updated AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') AS updated,
         extract(epoch FROM updated-started)::integer AS duration
         FROM ci_reports WHERE project_id=%s AND repo_id=%s ORDER BY updated DESC,run_id DESC LIMIT 100""",
@@ -297,6 +304,7 @@ def reports(ctx, _):
         WHERE project_id=%s AND repo_id=%s ORDER BY created DESC LIMIT 10""",
             (pid, b.repo_id),
         ).fetchall()
+    result["mappings"]=repository_map.mappings(pid,definitions,result,plans)
     return result
 
 

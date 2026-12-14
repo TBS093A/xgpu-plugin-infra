@@ -261,6 +261,8 @@ def create_app(
             project_id=_scoped_project_id(claims, requested),
             consumer=_consumer_of(claims, required, name),
             signed=claims is not None,
+            user_id=(int(claims.actor_id[5:]) if claims and claims.actor_type == "user"
+                     and claims.actor_id.startswith("user:") and claims.actor_id[5:].isdigit() else None),
         )
         request.state.infra_operation = name  # labels the request's telemetry
         request.state.infra_project = ctx.project_id

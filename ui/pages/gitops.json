@@ -33,7 +33,8 @@
           "title": "GitOps & CI",
           "height": 955,
           "version": 2
-        }
+        },
+        "scopeOperation": "infra.ci_reports"
       },
       "children": []
     }

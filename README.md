@@ -440,3 +440,22 @@ using optimistic concurrency. Changing the defaults never rewrites a repo.
 Preview and publish accept the same optional JSON-encoded pipeline selection.
 The digest binds the generated files including the triggers and scan policy.
 Publications still require a saved environment and a configured binding.
+
+### Group credentials and repository evidence
+
+Install group-access.sql once as the database owner on a shared PostgreSQL
+deployment. It exposes project/group membership, group ownership and admin IDs
+to the plugin via read-only views. The plugin does not get direct table grants.
+Without this adapter project credentials still work. Group writes require a
+signed user delegation and group or platform administrator privileges.
+Select a project in the target group, then use the sealed group form over
+HTTPS or localhost. A local profile with the same name takes precedence.
+Recheck and refresh the catalog after a credential change. Removing a
+project from a group takes effect on its next credential lookup.
+
+Deploy ci_evidence.py beside ci-relay.sh. The local relay examines the 20 most
+recent runs for stack directories at their exact commit and Trivy IDs and
+severities. It forwards no raw logs. Missing evidence is unknown. A PR
+snapshot does not imply a deployed environment. GitOps shows up to five
+recent plan previews per mapped environment and the saved compute estimate,
+not a provider invoice or a predicted cost delta.

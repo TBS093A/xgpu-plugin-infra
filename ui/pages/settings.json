@@ -44,7 +44,7 @@
     {
       "type": "operation_form",
       "props": {
-        "title": "Verify and encrypt credentials",
+        "title": "Project credentials · override a group profile by using the same name",
         "operation": "infra.save_credentials",
         "sealed_form": {
           "challenge": "infra.credential_challenge",
@@ -169,7 +169,144 @@
             "error": "Could not save this connection. Refresh the page and check the profile, region and credentials."
           },
           "lookup": {
-            "operation": "infra.list_profiles",
+            "operation": "infra.project_keys",
+            "key": "profile",
+            "identity": "name",
+            "revision": "credential_revision",
+            "field": "revision"
+          }
+        }
+      }
+    },
+    {
+      "type": "operation_form",
+      "props": {
+        "title": "Group credentials · inherited by current and future projects",
+        "operation": "infra.save_group_credentials",
+        "sealed_form": {
+          "challenge": "infra.group_challenge",
+          "selector": "provider",
+          "label": "Cloud provider",
+          "submit": "Verify and save for group",
+          "fields": [
+            {
+              "name": "name",
+              "label": "Profile name (lowercase, numbers and hyphens)"
+            },
+            {
+              "name": "location",
+              "label": "Region or zone"
+            }
+          ],
+          "variants": {
+            "hetzner": [
+              {
+                "name": "token",
+                "label": "token",
+                "secret": true,
+                "optional": false
+              }
+            ],
+            "aws": [
+              {
+                "name": "access_key_id",
+                "label": "access key id",
+                "secret": true,
+                "optional": false
+              },
+              {
+                "name": "secret_access_key",
+                "label": "secret access key",
+                "secret": true,
+                "optional": false
+              },
+              {
+                "name": "session_token",
+                "label": "Session token (temporary access only)",
+                "secret": true,
+                "optional": true
+              }
+            ],
+            "ovh": [
+              {
+                "name": "cloud_project",
+                "label": "cloud project",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_id",
+                "label": "client id",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_secret",
+                "label": "client secret",
+                "secret": true,
+                "optional": false
+              },
+              {
+                "name": "market",
+                "label": "OVH price market (PL, PL:3AZ, DE or FR)",
+                "secret": false,
+                "optional": true
+              }
+            ],
+            "azure": [
+              {
+                "name": "tenant_id",
+                "label": "tenant id",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "subscription_id",
+                "label": "subscription id",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_id",
+                "label": "client id",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_secret",
+                "label": "client secret",
+                "secret": true,
+                "optional": false
+              }
+            ],
+            "gcp": [
+              {
+                "name": "cloud_project",
+                "label": "cloud project",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_email",
+                "label": "client email",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "private_key",
+                "label": "Private key (JSON escaped PEM)",
+                "secret": true,
+                "optional": false
+              }
+            ]
+          },
+          "messages": {
+            "project": "Choose a project to manage credentials.",
+            "success": "Connection verified. Refresh the catalog to use the latest instance types.",
+            "error": "Could not save this connection. Refresh the page and check the profile, region and credentials."
+          },
+          "lookup": {
+            "operation": "infra.group_keys",
             "key": "profile",
             "identity": "name",
             "revision": "credential_revision",

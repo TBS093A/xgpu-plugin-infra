@@ -23,6 +23,7 @@ from xgpu_infra import (
     charges,
     enrollment,
     gitops,
+    group_profiles,
     pipeline_registry,
     resource_graph,
     runner_settings,
@@ -65,6 +66,7 @@ class CallContext:
     project_id: int | None  # the delegation token's project, else the requested one (dev mode)
     consumer: Consumer | None  # set when a consumer plugin (harness, artex) calls on its own behalf
     signed: bool  # a verified delegation token (never in the insecure dev mode)
+    user_id: int | None = None
 
 
 class Policy(enum.Enum):
@@ -409,6 +411,10 @@ OPERATIONS: dict[str, Handler] = {
     "infra.compare_offers": Handler(RawInput, _cloud(lambda c, pid, d: c.compare(pid, d)), (), _P),
     "infra.provider_regions": Handler(RawInput, _cloud(lambda c, pid, d: c.account_info(pid, d, False)), (), _P),
     "infra.account_limits": Handler(RawInput, _cloud(lambda c, pid, d: c.account_info(pid, d, True)), (), _P),
+    "infra.project_keys": Handler(NoInput, lambda c,_: {"items":c.cloud.vault.metadata(c.project_id)}, (), _P),
+    "infra.group_keys": Handler(NoInput, group_profiles.lookup, (), Policy.SIGNED_PROJECT),
+    "infra.group_challenge": Handler(NoInput, group_profiles.challenge, (), Policy.SIGNED_PROJECT),
+    "infra.save_group_credentials": Handler(RawInput, group_profiles.save, (), Policy.SIGNED_PROJECT),
     "infra.credential_challenge": Handler(RawInput, _cloud(lambda c, pid, d: c.vault.envelope.challenge(pid)), (), _P),
     "infra.save_credentials": Handler(RawInput, _cloud(lambda c, pid, d: c.vault.save(pid, d)), (), _P),
     "infra.list_profiles": Handler(RawInput, _cloud(lambda c, pid, d: {"items": c.accounts(pid)}), (), _P),
