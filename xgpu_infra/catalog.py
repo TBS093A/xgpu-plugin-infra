@@ -96,6 +96,12 @@ def _pages():
 
 
 def hetzner(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
+    for _, row in hetzner_regions(p, client, {p.location}):
+        yield row
+
+
+def hetzner_regions(p: Profile, client: httpx.Client, regions: set[str]):
+    """The API returns all regional prices and availability for each SKU in one response."""
     headers = _auth(p.secret("token"))
     currency = _get(client, "https://api.hetzner.cloud/v1/pricing", headers=headers).json()["pricing"]["currency"]
     for page in _pages():
@@ -108,22 +114,21 @@ def hetzner(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
         for row in doc["server_types"]:
             locations = {v["name"]: v for v in row.get("locations", [])}
             prices = {v["location"]: v for v in row.get("prices", [])}
-            if p.location not in (locations or prices):
-                continue
-            loc = locations.get(p.location, {})
-            price = prices.get(p.location, {})
-            yield ServerType(
-                sku=row["name"],
-                name=row["name"],
-                vcpus=row["cores"],
-                ram_mib=round(row["memory"] * 1024),
-                disk_gb=row["disk"],
-                enabled=loc.get("available"),
-                architecture=row.get("architecture"),
-                currency=currency,
-                hourly_net=price.get("price_hourly", {}).get("net"),
-                monthly_net=price.get("price_monthly", {}).get("net"),
-            )
+            for location in sorted(regions.intersection(locations or prices)):
+                loc = locations.get(location, {})
+                price = prices.get(location, {})
+                yield location, ServerType(
+                    sku=row["name"],
+                    name=row["name"],
+                    vcpus=row["cores"],
+                    ram_mib=round(row["memory"] * 1024),
+                    disk_gb=row["disk"],
+                    enabled=loc.get("available"),
+                    architecture=row.get("architecture"),
+                    currency=currency,
+                    hourly_net=price.get("price_hourly", {}).get("net"),
+                    monthly_net=price.get("price_monthly", {}).get("net"),
+                )
         if not doc["meta"]["pagination"]["next_page"]:
             return
 

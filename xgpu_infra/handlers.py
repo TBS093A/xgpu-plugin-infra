@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from xgpu_infra import (
     charges,
+    connection_pool,
     enrollment,
     gitops,
     group_profiles,
@@ -417,6 +418,8 @@ OPERATIONS: dict[str, Handler] = {
     "infra.save_group_credentials": Handler(RawInput, group_profiles.save, (), Policy.SIGNED_PROJECT),
     "infra.credential_challenge": Handler(RawInput, _cloud(lambda c, pid, d: c.vault.envelope.challenge(pid)), (), _P),
     "infra.save_credentials": Handler(RawInput, _cloud(lambda c, pid, d: c.vault.save(pid, d)), (), _P),
+    "infra.pool_offers": Handler(connection_pool.Requirements, connection_pool.offers, (), _P),
+    "infra.sync_connection": Handler(connection_pool.Connection, connection_pool.sync, (), Policy.SIGNED_PROJECT),
     "infra.list_profiles": Handler(RawInput, _cloud(lambda c, pid, d: {"items": c.accounts(pid)}), (), _P),
     "infra.disconnect_profile": Handler(RawInput, _cloud(lambda c, pid, d: c.disconnect(pid, str(d["profile"]))), (), _P),
     "infra.estimate_costs": Handler(RawInput, _cloud(lambda c, pid, d: {"items": c.costs(pid)}), (), _P),

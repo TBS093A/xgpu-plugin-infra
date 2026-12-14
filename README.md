@@ -462,11 +462,21 @@ not a provider invoice or a predicted cost delta.
 
 ### Regional connections
 
-For project and group credentials, leave Region or zone empty to discover
-locations with the provider API when saving the connection. For Hetzner, eu
-limits discovery to European network zones. A concrete location keeps the
-single-location behavior. Discovery needs permission to list locations.
-Re-save the connection to update the discovered set. Each regional catalog
-is fetched separately on demand. A saved environment targets one location.
-Changing the location filter may require reselecting a connection for an
-existing environment. Digits are valid at the start of a connection name.
+The project and group forms discover provider locations when saving keys.
+Use different connection names for different accounts. The project profile
+takes precedence over an inherited profile of the same name. The API still
+accepts an explicit location for older clients. Replacing a restricted
+connection through the UI discovers all accessible locations.
+
+In Settings, Sync all locations subscribes the selected connection in this
+project. Hetzner returns all locations in a single paginated catalog. Other
+providers use the background refresher (XGPU_CLOUD_AUTO_REFRESH=1). Catalogs
+and prices may take several cycles. Quotas reads provider data for the
+selected location, subject to API support and permissions.
+
+For a new bundled environment use Find a placement to compare the main pool
+across connections of that template's provider. Offers are per node, ranked
+by monthly net price within each currency. Only current, priced entries
+without a known restriction qualify. Listings do not guarantee stock or
+quota. Choose an offer to select its regional profile and SKU, then review
+the remaining node pools. A Terraform environment still uses one location.

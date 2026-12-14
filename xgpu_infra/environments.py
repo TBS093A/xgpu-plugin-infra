@@ -232,7 +232,7 @@ class ProjectCloud:
             yield {
                 "scope": "group" if revision >= GROUP_BASE else "project" if revision else "operator",
                 **meta, "refreshed_at": snapshot.get("refreshed_at"), "type_count": len(rows),
-                "status": freshness(snapshot.get("refreshed_at"), CATALOG_SECONDS) if rows else "Ready to connect",
+                "status": freshness(snapshot.get("refreshed_at"), CATALOG_SECONDS) if rows else ("Queued" if snapshot.get("queued") else "Ready to connect"),
             }, rows
 
     def accounts(self, pid: int) -> list[dict]:
@@ -276,7 +276,10 @@ class ProjectCloud:
         revision, profile = _regions(pid, self.vault).get(name, (0, None))
         if not profile:
             raise ValueError("No matching cloud profile in this project")
-        rows = [item.model_dump(mode="json") for item in fetch_types(profile)]
+        return self.store_types(pid, name, revision, profile, fetch_types(profile), previous)
+
+    def store_types(self, pid, name, revision, profile, items, previous=None):
+        rows = [item.model_dump(mode="json") for item in items]
         market = (profile.ovh_markets.get(profile.location) if profile.provider == "ovh" else profile.location)
         if market and profile.provider in ("aws", "azure", "ovh"):
             for _, _, snap in self.store.rates(profile.provider, market):

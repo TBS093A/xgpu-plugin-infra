@@ -794,7 +794,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.25.0',
+      'Infrastructure · 1.26.0',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -1043,6 +1043,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
             btn('size', 'Select instances →', 'primary') +
             '</footer>'
           : '<p>Add a matching connection in Settings to plan.</p>';
+        html += poolPanel(accounts);
         if (!source.repo)
           html += btn(
             'startDraft',
@@ -1325,11 +1326,134 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     );
   }
   document.addEventListener('change', (ev) => {
+    if (['needCpu', 'needRam', 'needGpu', 'needModel'].includes(ev.target.id) && el('poolResults'))
+      el('poolResults').innerHTML = '';
     if (ev.target.id === 'connectionName') {
       const rows = locationOptions(profiles, ev.target.value);
       el('profile').innerHTML = options(rows, rows[0]?.[0]);
     }
   });
+  let rankedOffers = [];
+  function poolPanel(accounts) {
+    const provider = source.provider;
+    if (!provider || !accounts.length || draft.revision) return '';
+    const names = connectionNames(accounts);
+    const number = (id, label, min) => input(id, label, min, 'type="number" step="1" min="' + min + '"');
+    return (
+      '<section><header><h3>Find a placement</h3>' +
+      tag(provider + ' · ' + names.length + ' connections') +
+      '</header>' +
+      '<small>Compare the main pool across project and inherited connections. One environment uses one location.</small>' +
+      '<div class="grid">' +
+      number('needCpu', 'Minimum vCPU', 1) +
+      number('needRam', 'RAM · GiB', 1) +
+      number('needGpu', 'GPUs', 0) +
+      input('needModel', 'Instance or GPU model', '', 'placeholder="Optional" maxlength="100"') +
+      '</div>' +
+      '<div class="row">' +
+      btn('comparePool', 'Compare locations', 'primary') +
+      names.map((n) => btn('syncPool', 'Sync ' + n, '', n)).join('') +
+      '</div><div id="poolResults"></div></section>'
+    );
+  }
+  async function comparePool() {
+    const constraints = { provider: source.provider, search: el('needModel').value.trim() };
+    for (const [id, key] of [
+      ['needCpu', 'min_cpu'],
+      ['needRam', 'min_ram_gib'],
+      ['needGpu', 'min_gpu'],
+    ]) {
+      if (!el(id).reportValidity() || el(id).value === '') throw Error('Enter minimum CPU, RAM and GPU counts.');
+      constraints[key] = Number(el(id).value);
+    }
+    const result = await read('pool_offers', constraints);
+    rankedOffers = result.items;
+    const seen = new Set();
+    el('poolResults').innerHTML =
+      '<p>' +
+      result.current +
+      ' / ' +
+      result.locations +
+      ' locations current · ' +
+      result.matches +
+      ' priced matches</p>' +
+      '<small>Lowest monthly estimate per location and currency. Prices exclude storage and networking. Catalog listings do not reserve capacity.</small>' +
+      (rankedOffers.length
+        ? table(
+            ['Connection', 'Location', 'Instance', 'GPU', 'Per node / mo', ''],
+            rankedOffers.map((x, i) => {
+              const best = !seen.has(x.currency);
+              seen.add(x.currency);
+              return (
+                '<tr><td>' +
+                e(connectionName(x)) +
+                ' ' +
+                tag(x.scope) +
+                '</td><td>' +
+                e(x.location) +
+                '<br>' +
+                e(x.availability) +
+                '</td><td>' +
+                e(skuLabel(x)) +
+                '</td><td>' +
+                e(x.gpu_count ? x.gpu_count + ' × ' + (x.gpu_model || 'GPU') : '—') +
+                '</td><td>' +
+                e(money(x.monthly_net, x.currency)) +
+                '</td><td>' +
+                btn('applyOffer', best ? 'Use lowest ' + x.currency : 'Use', best ? 'primary' : '', i) +
+                '</td></tr>'
+              );
+            }),
+          )
+        : '<p>Sync a connection or relax the requirements. Only current, priced, unrestricted SKUs are compared.</p>');
+  }
+  async function syncPool(name) {
+    await write('sync_connection', { connection: name });
+    if (el('poolResults')) {
+      profiles = (await read('list_profiles')).items.filter((p) => p.credential_revision > 0);
+      await comparePool();
+    } else await settings();
+    status('Catalog subscription updated. Regional feeds refresh in the background.');
+  }
+  async function applyOffer(i) {
+    const offer = rankedOffers[i];
+    if (!offer || offer.provider !== source.provider) throw Error('Compare locations again.');
+    const selector = el('connectionName');
+    selector.value = connectionName(offer);
+    selector.dispatchEvent(new Event('change', { bubbles: true }));
+    el('profile').value = offer.profile;
+    if (el('profile').value !== offer.profile) throw Error('Connection changed. Refresh the workspace.');
+    if (draft.profile !== offer.profile) {
+      draft.control_plane_sku = '';
+      for (const p of draft.extra_pools || []) p.sku = '';
+      draft.image = source.provider === 'hetzner' ? 'ubuntu-24.04' : '';
+    }
+    draft.sku = offer.sku;
+    await actions.size();
+    if (!types.some((t) => t.sku === offer.sku && t.enabled !== false))
+      throw Error('Instance no longer available. Select another type.');
+  }
+  async function limits(i) {
+    const profile = el('catalogLocation' + i).value;
+    const data = await read('account_limits', { profile });
+    el('quota' + i).innerHTML =
+      '<small>' +
+      e(profile) +
+      ' · ' +
+      data.items.length +
+      ' / ' +
+      data.total +
+      ' metrics</small>' +
+      table(
+        ['Quota', 'Used', 'Limit', 'Free'],
+        data.items.map(
+          (q) =>
+            '<tr>' +
+            [q.metric, q.used, q.limit, q.remaining].map((v) => '<td>' + e(v ?? '—') + '</td>').join('') +
+            '</tr>',
+        ),
+      );
+  }
   function cloudConnections() {
     return connectionNames(profiles)
       .map((name, i) => {
@@ -1344,7 +1468,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           e(first.provider) +
           ' · ' +
           rows.length +
-          ' location(s)</small>' +
+          ' locations · ' +
+          rows.filter((p) => p.status === 'Current').length +
+          ' current</small>' +
+          (first.credential_revision ? btn('syncPool', 'Sync all locations', 'primary', name) : '') +
           pick(
             'catalogLocation' + i,
             'Catalog region or zone',
@@ -1352,6 +1479,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
             first.profile,
           ) +
           btn('connect', 'Refresh selected catalog', '', i) +
+          btn('limits', 'Quotas', '', i) +
+          '<div id="quota' +
+          i +
+          '"></div>' +
           '</article>'
         );
       })
@@ -2270,6 +2401,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       return follow();
     },
     log: inspect,
+    syncPool,
+    comparePool,
+    applyOffer,
+    limits,
     connect: async (i) => {
       const profile = el('catalogLocation' + i).value;
       await write('refresh_catalog', { profile });

@@ -26,7 +26,9 @@
           "infra.images",
           "infra.preview_design",
           "infra.draft_graph",
-          "infra.list_workloads"
+          "infra.list_workloads",
+          "infra.pool_offers",
+          "infra.account_limits"
         ],
         "actions": [
           {
@@ -40,6 +42,9 @@
           },
           {
             "operation": "infra.save_design_draft"
+          },
+          {
+            "operation": "infra.sync_connection"
           }
         ],
         "input": {

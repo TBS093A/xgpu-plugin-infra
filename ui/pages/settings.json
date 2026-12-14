@@ -17,7 +17,9 @@
         "operations": [
           "infra.list_profiles",
           "infra.releases",
-          "infra.get_runner_settings"
+          "infra.get_runner_settings",
+          "infra.pool_offers",
+          "infra.account_limits"
         ],
         "actions": [
           {
@@ -28,6 +30,9 @@
           },
           {
             "operation": "infra.set_endpoints"
+          },
+          {
+            "operation": "infra.sync_connection"
           }
         ],
         "input": {
@@ -55,11 +60,6 @@
             {
               "name": "name",
               "label": "Profile name · lowercase letters, digits or hyphens, e.g. 000"
-            },
-            {
-              "name": "location",
-              "label": "Region or zone · optional, blank = all available. Hetzner accepts eu or a location like fsn1",
-              "optional": true
             }
           ],
           "variants": {
@@ -166,8 +166,8 @@
           },
           "messages": {
             "project": "Choose a project to manage credentials.",
-            "success": "Connection verified. Choose a location in Create infrastructure to load its catalog.",
-            "error": "Could not save. Check the profile name, credentials and provider permissions. For automatic discovery allow listing regions or enter one exact location."
+            "success": "Verified. All available locations were discovered. Refresh the connection pool to compare instances.",
+            "error": "Could not save. Check the connection name, credentials and permission to list provider regions or zones."
           },
           "lookup": {
             "operation": "infra.project_keys",
@@ -193,11 +193,6 @@
             {
               "name": "name",
               "label": "Profile name · lowercase letters, digits or hyphens, e.g. 000"
-            },
-            {
-              "name": "location",
-              "label": "Region or zone · optional, blank = all available. Hetzner accepts eu or a location like fsn1",
-              "optional": true
             }
           ],
           "variants": {
@@ -304,8 +299,8 @@
           },
           "messages": {
             "project": "Choose a project to manage credentials.",
-            "success": "Connection verified. Choose a location in Create infrastructure to load its catalog.",
-            "error": "Could not save. Check the profile name, credentials and provider permissions. For automatic discovery allow listing regions or enter one exact location."
+            "success": "Verified. All available locations were discovered. Refresh the connection pool to compare instances.",
+            "error": "Could not save. Check the connection name, credentials and permission to list provider regions or zones."
           },
           "lookup": {
             "operation": "infra.group_keys",
