@@ -1,0 +1,22 @@
+groups:
+  - name: xgpu-platform
+    rules:
+      - alert: XgpuTargetDown
+        expr: up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Scrape failed for {{ $labels.instance }}'
+      - alert: XgpuLoopStalled
+        expr: xgpu_loop_healthy{loop=~"scheduler|outbox"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: 'XGPU {{ $labels.loop }} stalled'
+      - alert: XgpuOutboxBacklogGrowing
+        expr: xgpu_outbox_backlog > 500
+        for: 5m
+        labels: {severity: warning}
+      - alert: XgpuTraceExportFailed
+        expr: increase(xgpu_infra_trace_export_errors_total[5m]) > 0
+        labels: {severity: warning}

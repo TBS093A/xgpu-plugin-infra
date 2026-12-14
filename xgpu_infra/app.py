@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -28,6 +28,7 @@ from xgpu_infra.delegation import (
     verify_delegation_token,
 )
 from xgpu_infra.domain import AllocationConflict, Consumer, ManagementMode
+from xgpu_infra.observability import InfraTelemetry
 from xgpu_infra.ports import (
     CoreUnavailable,
     HttpCoreInventoryAdapter,
@@ -47,6 +48,23 @@ class OperationExecuteRequest(BaseModel):
 
 def load_manifest() -> dict[str, Any]:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+def _collector(data: dict[str, Any], pid: int | None) -> dict[str, Any]:
+    try:
+        return render_collector_profile(CollectorProfileRequest(
+            target_kind=TargetKind(data["target_kind"]),
+            site=data["site"],
+            otlp_gateway_endpoint=data["otlp_gateway_endpoint"],
+            project_id=pid,
+            server_id=int(data["server_id"]) if data.get("server_id") is not None else None,
+            has_nvidia_gpu=bool(data.get("has_nvidia_gpu", False)),
+            bearer_auth=bool(data.get("bearer_auth", False)),
+            scrape_interval_seconds=int(data.get("scrape_interval_seconds", 15)),
+            buffer_max_mb=int(data.get("buffer_max_mb", 128)),
+        ))
+    except (TypeError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid collector settings") from exc
 
 
 def build_default_service() -> InfraInventoryService:
@@ -73,12 +91,19 @@ def create_app(
     if not _defer_startup_check:
         require_delegation_secret_on_startup(delegation_secret)
 
+    telemetry = InfraTelemetry()
+
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
         require_delegation_secret_on_startup(delegation_secret)
-        yield
+        telemetry.start()
+        try:
+            yield
+        finally:
+            telemetry.shutdown()
 
     app = FastAPI(title="xgpu-infra", version=__version__, lifespan=_lifespan)
+    telemetry.install(app)
     svc = service or build_default_service()
     manifest_doc = load_manifest()
     op_scopes = {
@@ -169,12 +194,17 @@ def create_app(
     @app.post("/operations/execute")
     def execute_operation(
         body: OperationExecuteRequest,
+        request: Request,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         op = body.operation_name
         inp = body.input or {}
         pid = int(inp["project_id"]) if inp.get("project_id") is not None else None
         pid, consumer = _enforce_delegation(authorization, required_scopes=op_scopes.get(op, ()), project_id=pid)
+        if op in op_scopes:
+            request.state.infra_operation = op
+            request.state.infra_project = pid
+            request.state.infra_id = body.operation_id
         try:
             if op == "infra.allocate_machine":
                 output = svc.allocate(
@@ -245,17 +275,7 @@ def create_app(
                 }
 
             if op == "infra.render_collector_profile":
-                profile = render_collector_profile(
-                    CollectorProfileRequest(
-                        target_kind=TargetKind(str(inp["target_kind"])),
-                        site=str(inp["site"]),
-                        otlp_gateway_endpoint=str(inp["otlp_gateway_endpoint"]),
-                        project_id=pid,
-                        has_nvidia_gpu=bool(inp.get("has_nvidia_gpu", False)),
-                        scrape_interval_seconds=int(inp.get("scrape_interval_seconds", 15)),
-                        buffer_max_mb=int(inp.get("buffer_max_mb", 256)),
-                    )
-                )
+                profile = _collector(inp, pid)
                 return {
                     "status": "SUCCEEDED",
                     "progress": 1.0,
@@ -297,6 +317,7 @@ def create_app(
     @app.post("/capabilities/{capability_name}")
     def invoke_capability(
         capability_name: str,
+        request: Request,
         payload: dict[str, Any] | None = None,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
@@ -307,23 +328,16 @@ def create_app(
             required_scopes=cap_scopes.get(capability_name, ()),
             project_id=pid,
         )
+        if capability_name in cap_scopes:
+            request.state.infra_operation = capability_name
+            request.state.infra_project = pid
         if capability_name == "infra.inventory.read":
             return {
                 "sites": svc.list_sites(pid, consumer=consumer),
                 "machines": svc.list_machines(site=body.get("site"), project_id=pid, consumer=consumer),
             }
         if capability_name == "infra.collector.profile":
-            return render_collector_profile(
-                CollectorProfileRequest(
-                    target_kind=TargetKind(str(body["target_kind"])),
-                    site=str(body["site"]),
-                    otlp_gateway_endpoint=str(body["otlp_gateway_endpoint"]),
-                    project_id=pid,
-                    has_nvidia_gpu=bool(body.get("has_nvidia_gpu", False)),
-                    scrape_interval_seconds=int(body.get("scrape_interval_seconds", 15)),
-                    buffer_max_mb=int(body.get("buffer_max_mb", 256)),
-                )
-            )
+            return _collector(body, pid)
         if capability_name == "infra.artifact.scan":
             from xgpu_infra.quarantine import (
                 ArtifactKind,

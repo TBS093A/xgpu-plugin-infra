@@ -1,0 +1,90 @@
+# Add to COMPOSE_FILE with COMPOSE_PROFILES=plugins,observability.
+# The separate app-logs override opts individual application services into the driver.
+x-obs: &obs
+  profiles: [observability]
+  networks: [obs]
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "2"}
+
+services:
+  obs-storage:
+    profiles: [observability]
+    image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    command: [chown, "10001:10001", /loki, /var/tempo]
+    volumes:
+      - loki-data:/loki
+      - tempo-data:/var/tempo
+  prometheus:
+    <<: *obs
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    networks: [obs, scrape]
+    mem_limit: 768m
+    command:
+      - --config.file=/cfg/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ${XGPU_OBS_DIR:?set XGPU_OBS_DIR}/prometheus.yml:/cfg/prometheus.yml:ro
+      - ${XGPU_OBS_DIR}/alerts.yml:/cfg/alerts.yml:ro
+      - prom-data:/prometheus
+  alertmanager:
+    <<: *obs
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    mem_limit: 128m
+    command: [--config.file=/cfg/alertmanager.yml, --storage.path=/alertmanager, --cluster.listen-address=]
+    volumes:
+      - ${XGPU_OBS_DIR}/alertmanager.yml:/cfg/alertmanager.yml:ro
+      - alert-data:/alertmanager
+  loki:
+    <<: *obs
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    mem_limit: 768m
+    depends_on:
+      obs-storage: {condition: service_completed_successfully}
+    command: [-config.file=/cfg/loki.yml]
+    volumes:
+      - ${XGPU_OBS_DIR}/loki.yml:/cfg/loki.yml:ro
+      - loki-data:/loki
+  tempo:
+    <<: *obs
+    image: grafana/tempo:3.1.2@sha256:9864b014568ad47fb5e8aab0a7b177c93fd4c0de73d80b2d7375a17cf0b0a731
+    mem_limit: 768m
+    depends_on:
+      obs-storage: {condition: service_completed_successfully}
+    command:
+      - -config.file=/cfg/tempo.yml
+      - -backend-scheduler.provider.work.compaction.block-retention=72h
+      - -backend-worker.compaction.block-retention=72h
+    volumes:
+      - ${XGPU_OBS_DIR}/tempo.yml:/cfg/tempo.yml:ro
+      - tempo-data:/var/tempo
+  otel-gateway:
+    <<: *obs
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    networks: [obs, signals]
+    mem_limit: 384m
+    command: [--config=/cfg/gateway.yml]
+    ports:
+      - "127.0.0.1:${XGPU_FORWARD_PORT:-24224}:24224"
+    volumes:
+      - ${XGPU_OBS_DIR}/gateway.yml:/cfg/gateway.yml:ro
+networks:
+  obs:
+    internal: true
+  scrape:
+    internal: true
+  signals: {}
+volumes:
+  prom-data: {}
+  alert-data: {}
+  loki-data: {}
+  tempo-data: {}

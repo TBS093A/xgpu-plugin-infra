@@ -14,8 +14,10 @@ Key invariants:
 from __future__ import annotations
 
 import enum
+import json
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 
 class TargetKind(str, enum.Enum):
@@ -24,7 +26,7 @@ class TargetKind(str, enum.Enum):
     KUBERNETES = "kubernetes"
 
 
-COLLECTOR_PROFILE_VERSION = "1.0.0"
+COLLECTOR_PROFILE_VERSION = "1.1.0"
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,8 @@ class CollectorProfileRequest:
     otlp_gateway_endpoint: str
     project_id: int | None = None
     has_nvidia_gpu: bool = False
+    server_id: int | None = None
+    bearer_auth: bool = False
     dcgm_endpoint: str = "http://127.0.0.1:9400/metrics"
     scrape_interval_seconds: int = 15
     buffer_max_mb: int = 256
@@ -44,6 +48,14 @@ class CollectorProfileRequest:
 
 def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
     """Build a versioned, deduplicated OTel collector profile + deployment unit (OBS01)."""
+    endpoint = urlsplit(req.otlp_gateway_endpoint)
+    if (endpoint.scheme not in {"https", "http"} or not endpoint.hostname or endpoint.username is not None
+            or endpoint.query or endpoint.fragment or "$" in req.otlp_gateway_endpoint or "$" in req.site):
+        raise ValueError("Provide a gateway base URL without credentials or interpolation")
+    if req.bearer_auth and endpoint.scheme != "https":
+        raise ValueError("Bearer authentication requires HTTPS")
+    if req.server_id is not None and (req.server_id <= 0 or req.target_kind == TargetKind.KUBERNETES):
+        raise ValueError("A positive server ID may only be set on an individual host")
     if req.scrape_interval_seconds < 5 or req.scrape_interval_seconds > 300:
         raise ValueError("scrape_interval_seconds must be between 5 and 300")
     if req.buffer_max_mb < 16 or req.buffer_max_mb > 16384:
@@ -76,13 +88,16 @@ def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
     }
 
     if req.has_nvidia_gpu:
+        target = req.dcgm_endpoint.removeprefix("http://").removesuffix("/metrics")
+        if req.target_kind == TargetKind.KUBERNETES and target == "127.0.0.1:9400":
+            target = "${env:K8S_NODE_IP}:9400"
         receivers["prometheus/dcgm"] = {
             "config": {
                 "scrape_configs": [
                     {
                         "job_name": "nvidia-dcgm",
                         "scrape_interval": f"{req.scrape_interval_seconds}s",
-                        "static_configs": [{"targets": [req.dcgm_endpoint.replace("http://", "").replace("/metrics", "")]}],
+                        "static_configs": [{"targets": [target]}],
                     }
                 ]
             }
@@ -97,6 +112,7 @@ def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
     }
 
     if req.target_kind == TargetKind.KUBERNETES:
+        receivers["hostmetrics"]["root_path"] = "/hostfs"
         receivers["filelog/containers"] = {
             "include": ["/var/log/pods/*/*/*.log"],
             "include_file_path": True,
@@ -122,6 +138,8 @@ def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
         "batch": {"send_batch_size": 1024, "timeout": "5s"},
         "resource": {
             "attributes": [
+                *([{"key": "xgpu.server_id", "value": str(req.server_id), "action": "upsert"}]
+                  if req.server_id is not None else []),
                 {"key": "xgpu.site", "value": req.site, "action": "upsert"},
                 {"key": "xgpu.target_kind", "value": req.target_kind.value, "action": "upsert"},
                 *(
@@ -132,14 +150,21 @@ def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
             ]
         },
         "redaction": {
+            "allow_all_keys": True,
             "blocked_values": [f"(?i)({key})\\s*[:=]\\s*\\S+" for key in req.redact_keys],
         },
     }
+
+    if req.target_kind == TargetKind.KUBERNETES:
+        processors["resource"]["attributes"].append(
+            {"key": "k8s.node.name", "value": "${env:K8S_NODE_NAME}", "action": "upsert"}
+        )
 
     exporters: dict[str, Any] = {
         "otlphttp/gateway": {
             "endpoint": req.otlp_gateway_endpoint,
             "encoding": "json",
+            **({"headers": {"Authorization": "Bearer ${env:XGPU_OTLP_TOKEN}"}} if req.bearer_auth else {}),
             "retry_on_failure": {
                 "enabled": True,
                 "initial_interval": "2s",
@@ -159,6 +184,7 @@ def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
         "extensions": {
             "file_storage/buffer": {
                 "directory": "/var/lib/xgpu-otel/buffer",
+                "create_directory": True,
                 "compaction": {"on_start": True, "directory": "/var/lib/xgpu-otel/buffer"},
             }
         },
@@ -198,11 +224,36 @@ def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
                 "template": {
                     "metadata": {"labels": {"app": "xgpu-otel-collector"}},
                     "spec": {
+                        "automountServiceAccountToken": False,
+                        "volumes": [
+                            {"name": "config", "configMap": {"name": "xgpu-otel-collector"}},
+                            {"name": "pods", "hostPath": {"path": "/var/log/pods", "type": "Directory"}},
+                            {"name": "buffer", "hostPath": {"path": "/var/lib/xgpu-otel", "type": "DirectoryOrCreate"}},
+                            *[{"name": name, "hostPath": {"path": f"/{name}", "type": "Directory"}}
+                              for name in ("proc", "sys")],
+                        ],
                         "containers": [
                             {
                                 "name": "otel-collector",
-                                "image": "otel/opentelemetry-collector-contrib:0.114.0",
+                                "image": "otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0",
                                 "args": ["--config=/etc/xgpu-otel/config.yaml"],
+                                "securityContext": {
+                                    "runAsUser": 0, "allowPrivilegeEscalation": False,
+                                    "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]},
+                                },
+                                "env": [
+                                    {"name": "K8S_NODE_IP", "valueFrom": {"fieldRef": {"fieldPath": "status.hostIP"}}},
+                                    {"name": "K8S_NODE_NAME", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
+                                    *([{"name": "XGPU_OTLP_TOKEN", "valueFrom": {"secretKeyRef": {
+                                        "name": "xgpu-otel-auth", "key": "token"}}}] if req.bearer_auth else []),
+                                ],
+                                "volumeMounts": [
+                                    {"name": "config", "mountPath": "/etc/xgpu-otel", "readOnly": True},
+                                    {"name": "pods", "mountPath": "/var/log/pods", "readOnly": True},
+                                    {"name": "buffer", "mountPath": "/var/lib/xgpu-otel"},
+                                    *[{"name": name, "mountPath": f"/hostfs/{name}", "readOnly": True}
+                                      for name in ("proc", "sys")],
+                                ],
                             }
                         ]
                     },
@@ -231,4 +282,10 @@ def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
         "metric_capabilities": metric_capabilities,
         "otel_config": otel_config,
         "deployment": deployment_artifact,
+        **({"config_map": {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": dict(deployment_artifact["metadata"]),
+            "data": {"config.yaml": json.dumps(otel_config)},
+        }} if req.target_kind == TargetKind.KUBERNETES else {}),
     }

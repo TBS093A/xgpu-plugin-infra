@@ -18,7 +18,7 @@ def _client() -> tuple[TestClient, FakeCoreInventoryAdapter]:
 
 def test_health_and_manifest_contract():
     client, _ = _client()
-    assert client.get("/health").json() == {"status": "ok", "plugin_id": "xgpu-infra", "version": "1.3.0"}
+    assert client.get("/health").json() == {"status": "ok", "plugin_id": "xgpu-infra", "version": "1.3.1"}
     manifest = client.get("/manifest").json()
     assert manifest["id"] == "xgpu-infra"
     assert manifest["tool_namespace"] == "infra"
@@ -126,3 +126,34 @@ def test_capability_inventory_read_and_managed_destroy():
 
     destroyed = client.post("/capabilities/infra.machine.destroy", json={"external_uid": "managed-vm-1"})
     assert destroyed.status_code == 200 and destroyed.json()["destroyed"] is True
+
+
+def test_operation_telemetry_filters_names_and_payloads(monkeypatch):
+    from opentelemetry.sdk.trace.export import SpanExportResult
+
+    from xgpu_infra.observability import CountingExporter
+
+    spans = []
+
+    def capture(self, batch):
+        spans.extend(batch)
+        return SpanExportResult.SUCCESS
+
+    monkeypatch.setattr(CountingExporter, "export", capture)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://localhost:4318/v1/traces")
+    trace = "11223344556677889900112233445566"
+    client, _ = _client()
+    with client:
+        for name in ("infra.list_machines", "private-value"):
+            response = client.post(
+                "/operations/execute",
+                headers={"traceparent": f"00-{trace}-1234567890123456-01", "X-Request-Id": "unsafe private-value"},
+                json={"operation_id": "test1", "operation_name": name, "input": {"password": "private-value"}},
+            )
+            assert trace in response.headers["traceparent"]
+        metrics = client.get("/metrics").text
+    assert {s.name for s in spans} == {"infra.list_machines", "unknown"}
+    assert all(s.context.trace_id == int(trace, 16) for s in spans)
+    assert "private-value" not in metrics + str([dict(s.attributes) for s in spans])
+    assert 'operation="infra.list_machines",status_class="2xx"' in metrics
+    assert 'operation="unknown"' in metrics

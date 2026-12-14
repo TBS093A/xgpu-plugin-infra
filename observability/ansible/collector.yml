@@ -1,0 +1,123 @@
+---
+- name: Deploy the Infra collector on systemd hosts
+  hosts: xgpu_collectors
+  serial: 1
+  become: true
+  vars:
+    # Each profile is the output of infra.render_collector_profile on the controller.
+    profile: "{{ lookup('ansible.builtin.file', xgpu_collector_profile) | from_json }}"
+    exporter: "{{ profile.otel_config.exporters['otlphttp/gateway'] }}"
+  tasks:
+    - name: Require a host profile, a pinned binary and an authenticated HTTPS gateway
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.service_mgr == 'systemd'
+          - profile.target_kind in ['vm', 'bare-metal']
+          - profile.deployment.kind == 'systemd-unit'
+          - exporter.endpoint is match('^https://')
+          - exporter.headers.Authorization == 'Bearer ${env:XGPU_OTLP_TOKEN}'
+          - xgpu_collector_sha256 is match('^[a-f0-9]{64}$')
+          - xgpu_otlp_token is match('^[A-Za-z0-9._~+/=-]+$')
+      no_log: true
+
+    - name: Check the release binary on the controller
+      ansible.builtin.stat:
+        path: "{{ xgpu_collector_binary }}"
+        checksum_algorithm: sha256
+      become: false
+      delegate_to: localhost
+      register: release
+      failed_when: release.stat.checksum | default('') != xgpu_collector_sha256
+
+    - name: Create the collector service account
+      ansible.builtin.user:
+        name: xgpu-otel
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+        groups: systemd-journal
+        append: true
+
+    - name: Prepare collector directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        mode: '0750'
+        group: xgpu-otel
+      loop:
+        - {path: /etc/xgpu-otel, owner: root}
+        - {path: /var/lib/xgpu-otel, owner: xgpu-otel}
+        - {path: /var/lib/xgpu-otel/buffer, owner: xgpu-otel}
+
+    - name: Install the collector executable
+      ansible.builtin.copy:
+        src: "{{ xgpu_collector_binary }}"
+        dest: /usr/local/bin/otelcol-contrib
+        owner: root
+        group: root
+        mode: '0755'
+      notify: Restart collector
+
+    - name: Validate the generated configuration before replacing it
+      ansible.builtin.copy:
+        content: "{{ profile.otel_config | to_nice_json }}"
+        dest: /etc/xgpu-otel/config.yaml
+        owner: root
+        group: xgpu-otel
+        mode: '0640'
+        validate: '/usr/local/bin/otelcol-contrib validate --config=file:%s'
+      environment:
+        XGPU_OTLP_TOKEN: validation-placeholder
+      notify: Restart collector
+
+    - name: Keep the gateway token outside the configuration and command line
+      ansible.builtin.copy:
+        content: "XGPU_OTLP_TOKEN={{ xgpu_otlp_token }}\n"
+        dest: /etc/xgpu-otel/auth.env
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      notify: Restart collector
+
+    - name: Install systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/xgpu-otel-collector.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=XGPU OpenTelemetry Collector
+          After=network-online.target
+          [Service]
+          User=xgpu-otel
+          Group=xgpu-otel
+          SupplementaryGroups=systemd-journal
+          EnvironmentFile=/etc/xgpu-otel/auth.env
+          ExecStart=/usr/local/bin/otelcol-contrib --config=/etc/xgpu-otel/config.yaml
+          Restart=on-failure
+          RestartSec=5
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ReadWritePaths=/var/lib/xgpu-otel
+          PrivateTmp=true
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart collector
+
+    - name: Apply pending unit changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable the collector
+      ansible.builtin.systemd_service:
+        name: xgpu-otel-collector
+        state: started
+        enabled: true
+        daemon_reload: true
+
+  handlers:
+    - name: Restart collector
+      ansible.builtin.systemd_service:
+        name: xgpu-otel-collector
+        daemon_reload: true
+        state: restarted
