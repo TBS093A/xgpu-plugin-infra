@@ -18,6 +18,10 @@ class MachineOwnershipError(PermissionError):
     """Raised when a caller scoped to one project touches a machine owned by another project."""
 
 
+class MachineDrainingError(RuntimeError):
+    """Raised when Core is still draining a machine's work, so it cannot be retired yet."""
+
+
 class InfraInventoryService:
     """Owns Site/Machine definitions and syncs inventory into XGPU Core via CoreInventoryPort."""
 
@@ -79,10 +83,21 @@ class InfraInventoryService:
             core_server_id=existing.core_server_id if existing else None,
             last_observed_at=now,
         )
-        sync_res = self.core.import_host(machine)
-        synced = replace(machine, core_server_id=sync_res.server_id, last_synced_at=now)
+        return self._push_to_core(machine, now)
+
+    def _push_to_core(self, machine: Machine, now: datetime) -> tuple[Machine, bool]:
+        """Sync ``machine`` to Core and keep it locally only once Core accepted it."""
+        res = self.core.import_host(machine)
+        synced = replace(machine, core_server_id=res.server_id, last_synced_at=now)
         self.store.save_machine(synced)
-        return synced, sync_res.created
+        return synced, res.created
+
+    def _get_scoped(self, external_uid: str, project_id: int | None) -> Machine:
+        """The machine, if the caller's project may see it (another project's is "not found")."""
+        machine = self.store.get_machine(external_uid)
+        if machine is None or (project_id is not None and machine.owner_project_id != project_id):
+            raise KeyError(f"Machine {external_uid!r} not found")
+        return machine
 
     def sync_site(self, site: str, *, project_id: int | None = None, now: datetime | None = None) -> dict[str, Any]:
         """Idempotently re-sync every machine of ``site`` (of ``project_id``, when given) into XGPU Core."""
@@ -91,10 +106,8 @@ class InfraInventoryService:
         created_count = 0
         updated_count = 0
         for machine in machines:
-            res = self.core.import_host(machine)
-            updated = replace(machine, core_server_id=res.server_id, last_synced_at=now)
-            self.store.save_machine(updated)
-            if res.created:
+            _, created = self._push_to_core(machine, now)
+            if created:
                 created_count += 1
             else:
                 updated_count += 1
@@ -117,16 +130,49 @@ class InfraInventoryService:
         return [s.to_dict() for s in sites]
 
     def destroy_machine(self, external_uid: str, *, project_id: int | None = None) -> dict[str, Any]:
-        """Destroy a managed machine; strictly refuses observe-only machines (ADR A07).
+        """Retire a machine from XGPU, then forget it; strictly refuses observe-only machines (ADR A07).
 
-        Scoped to ``project_id``, a machine of another project is reported as not found (no existence leak).
+        Core drains the host's work first: while attempts run, the machine is kept and
+        ``MachineDrainingError`` says to try again. Once Core parked the host (agent token revoked),
+        the record is deleted. The host itself is not torn down: xgpu-infra has no provisioner in
+        production, so its lifecycle stays with whoever runs it.
         """
-        machine = self.store.get_machine(external_uid)
-        if machine is None or (project_id is not None and machine.owner_project_id != project_id):
-            raise KeyError(f"Machine {external_uid!r} not found")
+        machine = self._get_scoped(external_uid, project_id)
         if machine.management_mode == ManagementMode.OBSERVE_ONLY:
             raise ObserveOnlyProtectionError(
                 f"Machine {external_uid!r} is in observe-only mode and cannot be destroyed by xgpu-infra"
             )
+        if machine.core_server_id is not None:
+            res = self.core.retire_host(machine)
+            if not res.retired:
+                raise MachineDrainingError(
+                    f"Machine {external_uid!r} still runs {res.remaining_attempts} attempt(s): Core is draining it, "
+                    "destroy it again once they finished"
+                )
         self.store.delete_machine(external_uid)
-        return {"destroyed": True, "external_uid": external_uid}
+        return {"destroyed": True, "retired_in_core": machine.core_server_id is not None, "external_uid": external_uid}
+
+    def change_management_mode(
+        self,
+        external_uid: str,
+        mode: ManagementMode,
+        *,
+        project_id: int | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Promote or demote a machine; Core keeps the agent credential consistent with the mode.
+
+        Promotion out of observe-only leaves the host cordoned in Core until an operator installed the
+        agent (its token is issued in Core, never through this plugin). Demotion to observe-only revokes
+        the agent token, and Core refuses it while work runs on the host.
+        """
+        now = now or datetime.now(UTC)
+        machine = self._get_scoped(external_uid, project_id)
+        previous = machine.management_mode
+        if previous == mode:
+            return {"changed": False, "machine": machine.to_dict()}
+        updated = replace(
+            machine, management_mode=mode, resource_version=machine.resource_version + 1, last_observed_at=now
+        )
+        synced, _ = self._push_to_core(updated, now)
+        return {"changed": True, "previous_mode": previous.value, "machine": synced.to_dict()}

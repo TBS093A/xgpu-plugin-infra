@@ -21,13 +21,14 @@ def test_health_and_manifest_contract():
     assert client.get("/health").json() == {
         "status": "ok",
         "plugin_id": "xgpu-infra",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "core_sync": "fake",
     }
     manifest = client.get("/manifest").json()
     assert manifest["id"] == "xgpu-infra"
     assert manifest["tool_namespace"] == "infra"
-    assert manifest["core_api_range"] == ">=2.1.0,<3.0.0"
+    assert manifest["core_api_range"] == ">=2.2.0,<3.0.0"
+    assert manifest["version"] == client.get("/health").json()["version"]
     assert load_manifest()["operations"]
 
 
