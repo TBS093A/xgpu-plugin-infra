@@ -7,12 +7,12 @@
   ansible.builtin.set_fact:
     nvidia_present: "{{ pci.stdout is search(' (0300|0302|0380): 10de:') }}"
 
-- name: Prepare the training VPS
+- name: Prepare training compute nodes
   when: xgpu_training | bool
   block:
     - name: Detect a previously enrolled host
       ansible.builtin.stat:
-        path: /etc/xgpu-agent/agent.env
+        path: "{{ '/etc/kubernetes/kubelet.conf' if xgpu_role == 'worker' else '/etc/xgpu-agent/agent.env' }}"
       register: prior_agent
 
     - ansible.builtin.set_fact:
@@ -30,6 +30,9 @@
         follow_redirects: none
         timeout: 12
 
+- name: Prepare Docker for standalone agents
+  when: xgpu_training | bool and xgpu_role == 'vps'
+  block:
     - name: Check existing Docker installation
       ansible.builtin.stat:
         path: /usr/bin/docker
@@ -103,6 +106,13 @@
         update_cache: "{{ toolkit_repo.changed }}"
         state: present
 
+    - name: Check GPU access through the NVIDIA container CLI
+      ansible.builtin.command: nvidia-container-cli info
+      changed_when: false
+
+- name: Configure GPU access on standalone hosts
+  when: nvidia_present and xgpu_training | bool and xgpu_role == 'vps'
+  block:
     - name: Inspect Docker runtimes
       ansible.builtin.command: docker info
       register: runtime_info
@@ -119,7 +129,3 @@
         - ansible.builtin.systemd_service:
             name: docker
             state: restarted
-
-    - name: Check GPU access through the NVIDIA container CLI
-      ansible.builtin.command: nvidia-container-cli info
-      changed_when: false

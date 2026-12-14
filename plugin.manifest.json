@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.15.0",
+  "version": "1.16.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1074,7 +1074,9 @@
               "plan",
               "destroy",
               "drift",
-              "configure"
+              "configure",
+              "health",
+              "backup"
             ],
             "default": "plan"
           }
@@ -1416,7 +1418,9 @@
               "plan",
               "destroy",
               "drift",
-              "configure"
+              "configure",
+              "health",
+              "backup"
             ],
             "default": "plan"
           },
@@ -1590,7 +1594,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "QbPQHm9zHOJ8hrtiBmu6OrCCw8r6gaykq0hTRM1QEJw="
+                    "sha256": "rf50d0hxlC8a+EpRiCf6Pvzr+gFmHqD9R+UJKtTj+Ts="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1643,7 +1647,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "QbPQHm9zHOJ8hrtiBmu6OrCCw8r6gaykq0hTRM1QEJw="
+                    "sha256": "rf50d0hxlC8a+EpRiCf6Pvzr+gFmHqD9R+UJKtTj+Ts="
                   }
                 },
                 "children": []
@@ -1684,7 +1688,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "QbPQHm9zHOJ8hrtiBmu6OrCCw8r6gaykq0hTRM1QEJw="
+                    "sha256": "rf50d0hxlC8a+EpRiCf6Pvzr+gFmHqD9R+UJKtTj+Ts="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -1731,7 +1735,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "QbPQHm9zHOJ8hrtiBmu6OrCCw8r6gaykq0hTRM1QEJw="
+                    "sha256": "rf50d0hxlC8a+EpRiCf6Pvzr+gFmHqD9R+UJKtTj+Ts="
                   }
                 },
                 "children": []

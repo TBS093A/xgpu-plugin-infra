@@ -222,7 +222,13 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           '<footer><div class="row">' +
           btn('edit', 'Edit & plan', 'primary') +
           btn('drift', 'Check drift') +
-          (t ? btn('configure', 'Configure hosts') : '') +
+          (t && d.kind === 'kubespray' && machines.length
+            ? btn('health', 'Cluster health') +
+              btn('backup', 'Back up etcd') +
+              btn('configure', 'Reconcile cluster')
+            : t
+              ? btn('configure', 'Configure hosts')
+              : '') +
           '</div>' +
           btn('destroy', 'Plan removal', 'danger') +
           '</footer>';
@@ -622,8 +628,11 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     header(run.environment + ' · ' + run.intent, btn('back', 'Overview') + btn('poll', 'Refresh'));
     const active = ['QUEUED', 'PLANNING', 'APPROVED', 'APPLYING', 'CONFIGURING'].includes(data.status);
     const approve =
-      run.needs_route && run.status === 'REVIEW'
-        ? '<small>Plan only. Set a reachable Tower URL in Settings and generate a new plan before provisioning.</small>'
+      (run.needs_route || run.needs_image) && run.status === 'REVIEW'
+        ? '<small>Plan only. ' +
+          (run.needs_route ? 'Set a reachable Tower URL in Settings. ' : '') +
+          (run.needs_image ? 'Infra needs a trusted, digest-pinned GPU workload image. ' : '') +
+          'Generate a new plan before provisioning.</small>'
         : run.status === 'REVIEW'
           ? btn(
               'approve',
@@ -680,7 +689,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               '</article>',
           )
           .join('') || '<article>Use the encrypted form below to connect your first cloud account.</article>') +
-        '</div><section><h3>Training VPS · agent enrollment</h3><div class="grid">' +
+        '</div><section><h3>Training VPS & GPU workers · agent enrollment</h3><div class="grid">' +
         input(
           'towerUrl',
           'Tower HTTPS API base',
@@ -695,8 +704,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         ) +
         '</div><footer><small>' +
         (settings.tower
-          ? 'Use a trusted address reachable from the VPS.'
-          : 'Local only · plans available, training VPS apply blocked.') +
+          ? 'Use a trusted address reachable from every training node.'
+          : 'Local only · plans available, agent provisioning blocked.') +
+        (settings.worker_image_ready ? ' · Worker image ready' : ' · GPU worker image not configured') +
         '</small>' +
         btn('endpoints', 'Save endpoints', 'primary') +
         '</footer></section><section><header>' +
@@ -963,11 +973,18 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         throw Error('Choose a control plane type.');
       if (!draft.image || (source.image_pattern && !new RegExp(source.image_pattern).test(draft.image)))
         throw Error(source.image_hint || 'Choose an image.');
+      const config = await read('get_runner_settings');
       version =
         draft.kind === 'kubespray'
-          ? 'Kubespray ' + (await read('get_runner_settings')).kubespray_version + '.'
+          ? 'Kubespray ' +
+            config.kubespray_version +
+            (draft.consumer === 'core' && !source.repo && types.find((x) => x.sku === draft.sku)?.gpu_count
+              ? config.tower && config.worker_image_ready
+                ? ' · One agent per GPU worker.'
+                : ' · Plan only. Check Tower and GPU image settings.'
+              : '.')
           : draft.consumer === 'core' && !source.repo
-            ? (await read('get_runner_settings')).tower
+            ? config.tower
               ? 'Agent registration follows bootstrap.'
               : 'Local only. Configure the Tower route before apply.'
             : '';
@@ -977,6 +994,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     plan: () => launch('plan'),
     drift: () => launch('drift'),
     destroy: () => launch('destroy'),
+    health: () => launch('health'),
+    backup: () => launch('backup'),
     configure: () => launch('configure'),
     approve: async () => {
       await write('tf_approve', { id: run.id, digest: run.digest, intent: run.intent });

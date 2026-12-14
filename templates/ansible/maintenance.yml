@@ -1,0 +1,49 @@
+- name: Inspect a Kubespray cluster without changing its inventory
+  hosts: kube_control_plane[0]
+  become: true
+  gather_facts: false
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+    ETCDCTL_API: '3'
+    ETCDCTL_ENDPOINTS: https://127.0.0.1:2379
+    ETCDCTL_CACERT: /etc/ssl/etcd/ssl/ca.pem
+    ETCDCTL_CERT: "/etc/ssl/etcd/ssl/admin-{{ inventory_hostname }}.pem"
+    ETCDCTL_KEY: "/etc/ssl/etcd/ssl/admin-{{ inventory_hostname }}-key.pem"
+  tasks:
+    - name: Check control plane, nodes and etcd quorum
+      ansible.builtin.shell: |
+        set -eu
+        kubectl get --raw='/readyz?verbose'
+        kubectl get nodes -o wide
+        kubectl wait --for=condition=Ready node --all --timeout=60s
+        etcdctl endpoint health --cluster
+      register: health
+      changed_when: false
+
+    - ansible.builtin.debug:
+        msg: "{{ health.stdout_lines + health.stderr_lines }}"
+
+    - name: Save and verify a local etcd snapshot
+      when: operation == 'backup'
+      block:
+        - ansible.builtin.file:
+            path: /var/backups/xgpu-etcd
+            state: directory
+            mode: '0700'
+            owner: root
+        - ansible.builtin.shell: |
+            set -eu
+            umask 077
+            file="/var/backups/xgpu-etcd/$(date -u +%Y%m%dT%H%M%SZ).db"
+            test ! -e "$file"
+            etcdctl snapshot save "$file"
+            if command -v etcdutl >/dev/null; then
+              etcdutl snapshot status "$file" -w table
+            else
+              etcdctl snapshot status "$file" -w table
+            fi
+            echo "$file"
+          register: snapshot
+          changed_when: true
+        - ansible.builtin.debug:
+            var: snapshot.stdout_lines

@@ -331,7 +331,8 @@ def _runner_settings(save: bool) -> Callable[[CallContext, Any], Any]:
         with ctx.svc.store.state_connection() as db:
             if save:
                 return runner_settings.save(db, ctx.project_id, inp.model_dump())
-            return {**runner_settings.describe(db, ctx.project_id), **enrollment.endpoints(db, ctx.project_id)}
+            return {**runner_settings.describe(db, ctx.project_id), **enrollment.endpoints(db, ctx.project_id),
+                    "worker_image_ready": bool(enrollment.workload_image())}
 
     return run
 

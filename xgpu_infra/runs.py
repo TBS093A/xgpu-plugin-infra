@@ -70,7 +70,9 @@ CREATE TABLE environment_keys (
 );
 """
 OPS = {"infra.tf_plan", "infra.tf_approve", "infra.tf_runs", "infra.tf_run_log"}
-INTENTS = ("plan", "destroy", "drift", "configure")
+MAINTENANCE = ("health", "backup")
+HOST_ACTIONS = ("configure", *MAINTENANCE)
+INTENTS = ("plan", "destroy", "drift", *HOST_ACTIONS)
 RUNNING = ("PLANNING", "APPLYING", "CONFIGURING")
 PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "APPLY", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY", "DONE")
 HOST_PHASES = ("OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY")
@@ -108,7 +110,14 @@ def template_policy(store, db, row, definition):
         "stages": list(template.stages),
         "ssh_user": template.ssh_user,
     }
+    if row.get("intent") in MAINTENANCE:
+        if "kubespray" not in template.stages:
+            raise ValueError("Maintenance requires a Kubespray cluster")
+        policy["stages"] = [row["intent"]]
+        return policy
     if enrollment.required(definition) and row.get("intent") not in ("destroy", "drift"):
+        if "kubespray" in template.stages:
+            policy["workload_image"] = enrollment.workload_image()
         policy["agent"] = enrollment.endpoints(db, row["project_id"])
         if row["intent"] == "configure":
             enrollment.require_route(policy)
@@ -138,7 +147,7 @@ def validate(row):
             raise HTTPException(422, "Unknown template")
         return
     if (
-        row["intent"] == "configure"
+        row["intent"] in HOST_ACTIONS
         or not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[\w./-]+", row["repo"])
         or not re.fullmatch(r"[a-zA-Z0-9][\w./-]{0,127}", row["branch"])
         or not re.fullmatch(r"\.|[\w-]+(?:/[\w-]+)*", row["directory"])
@@ -180,7 +189,7 @@ def queue_run(store, db, pid, data, *, request=None):
         ON CONFLICT DO NOTHING RETURNING id""",
         row,
     ).fetchone()
-    if result and row["intent"] != "configure":
+    if result and row["intent"] not in HOST_ACTIONS:
         db.execute(
             """UPDATE tf_runs SET status='SUPERSEDED' WHERE project_id=%(project_id)s
              AND environment=%(environment)s AND stack=%(stack)s AND status='REVIEW'""",
@@ -211,6 +220,7 @@ def operation(store, op, pid, data):
             rows = db.execute(
                 """SELECT id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
                 coalesce(pinned::jsonb->'agent'->>'tower'='',false) AS needs_route,
+                coalesce(pinned::jsonb->>'workload_image'='',false) AS needs_image,
                 CASE WHEN status='REVIEW' AND expires<=now() THEN 'EXPIRED' ELSE status END AS status
                 FROM tf_runs WHERE project_id=%s ORDER BY created DESC LIMIT 100""",
                 (pid,),
@@ -318,7 +328,7 @@ def claim(store, backend):
         if not row:
             return {}
         apply = row["status"] == "APPROVED"
-        configure = row["intent"] == "configure"
+        configure = row["intent"] in HOST_ACTIONS
         scope = (row["project_id"], row["environment"], row["stack"])
         try:
             definition = json.loads(row["definition"])
@@ -417,6 +427,9 @@ def outputs(svc, data):
         try:
             built = provisioned.Outputs.model_validate(data)
             built.check(definition, destroyed=destroyed)
+            if row["intent"] in MAINTENANCE:
+                return {"stages": pinned["stages"], "ssh_user": pinned["ssh_user"],
+                        "inventory": provisioned.ansible_inventory(definition, pinned["template"], built, cluster=True)}
             if cluster and built.inventory:
                 provisioned.preflight(definition, built, pinned["kubespray"]["version"])
             report = provisioned.reconcile(svc, definition, built)
@@ -435,6 +448,8 @@ def outputs(svc, data):
             transition(db, row, "CONFIGURING", "CONFIGURING")
         return {
             "agent": pinned.get("agent"),
+            "workload_image": pinned.get("workload_image"),
+            "worker_gpus": enrollment.worker_gpus(definition),
             "gpu_expected": any(p["type"].get("gpu_count") for p in definition["pools"]),
             "stages": pinned["stages"],
             "ssh_user": pinned["ssh_user"],
@@ -469,11 +484,14 @@ def finish(store, backend, data, svc=None):
             return {}
         if status == "CONFIGURING":
             policy = json.loads(row["pinned"] or "{}")
+            if row["intent"] in MAINTENANCE:
+                transition(db, row, "MAINTAINED", row["intent"].upper())
+                return {}
             if policy.get("agent"):
                 if not data.get("registered"):
                     raise HTTPException(409, "Agent registration not confirmed")
                 enrollment.acknowledge(db, row)
-                note(db, row["id"], "AGENT", ["All VPS agents registered with Tower"])
+                note(db, row["id"], "AGENT", ["All compute agents registered with Tower"])
             elif svc is not None and row["hosts"]:
                 try:
                     count = svc.publish_configured(row["project_id"], row["environment"], json.loads(row["hosts"]))

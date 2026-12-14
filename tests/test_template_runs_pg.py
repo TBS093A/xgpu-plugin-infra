@@ -50,8 +50,11 @@ def queue(monkeypatch, tmp_path):
     backend = Backend(store.state_connection, os.environ["TEST_TF_CONFIG"])
     svc = InfraInventoryService(store=store, core=FakeCoreInventoryAdapter())
     pid = secrets.randbelow(100000000) + 10000
+    monkeypatch.setenv("XGPU_AGENT_TOWER_URLS", "https://tower.example.com")
+    monkeypatch.setenv("XGPU_K8S_WORKLOAD_IMAGE", "registry.example.com/train@sha256:" + "a" * 64)
     definition = {**CLUSTER, "project_id": pid}
     with store.state_connection() as db:
+        db.execute("INSERT INTO agent_endpoints VALUES (%s, 'https://tower.example.com', '')", (pid,))
         db.execute(
             "INSERT INTO environments VALUES (%s,'dev',1,%s)",
             (pid, json.dumps(definition)),
@@ -138,7 +141,14 @@ def test_template_plan_apply_and_host_stages(queue):
         "xgpu-7-dev-w-1",
     }
     assert {m["consumer"] for m in svc.list_machines(project_id=pid)} == {"core"}
-    runs.finish(store, backend, {**_lease(job), "phase": "DONE"}, svc)
+    with store.state_connection() as db:
+        from psycopg.rows import dict_row
+
+        db.row_factory = dict_row
+        row = runs._running(db, _lease(job), ("CONFIGURING",))
+        workers = runs.enrollment.deliver(svc, backend.objects.cipher, row)
+        assert set(workers) == set(plan["inventory"]["all"]["children"]["kube_node"]["hosts"])
+    runs.finish(store, backend, {**_lease(job), "phase": "DONE", "registered": True}, svc)
     assert (
         sum(m["core_server_id"] is not None for m in svc.list_machines(project_id=pid))
         == 2
@@ -224,3 +234,16 @@ def test_workspace_queue_and_statement_scope(queue):
     ctx.project_id = pid + 1
     with pytest.raises(ValueError):
         charges.import_statement(ctx, statement)
+
+@pytest.mark.parametrize("intent", ["health", "backup"])
+def test_maintenance_skips_reconciliation_and_enrollment(queue, intent, monkeypatch):
+    store, backend, svc, pid = queue
+    monkeypatch.delenv("XGPU_K8S_WORKLOAD_IMAGE")
+    runs.operation(store, "infra.tf_plan", pid, {"environment": "dev", "intent": intent})
+    job = runs.claim(store, backend)
+    assert job["intent"] == intent and job["plan"] is None
+    plan = runs.outputs(svc, {**_lease(job), **_built(pid)})
+    assert plan["stages"] == [intent] and "agent" not in plan
+    runs.finish(store, backend, {**_lease(job), "phase": "DONE"}, svc)
+    assert svc.list_machines(project_id=pid) == []
+    assert runs.operation(store, "infra.tf_runs", pid, {})["items"][0]["status"] == "MAINTAINED"

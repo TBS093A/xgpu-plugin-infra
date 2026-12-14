@@ -5,6 +5,7 @@ services:
       tf_jobs: {}
     environment:
       XGPU_AGENT_TOWER_URLS: ${XGPU_AGENT_TOWER_URLS:-}
+      XGPU_K8S_WORKLOAD_IMAGE: ${XGPU_K8S_WORKLOAD_IMAGE:-}
       XGPU_AGENT_OTLP_URLS: ${XGPU_AGENT_OTLP_URLS:-}
       XGPU_TF_SOURCES: /run/secrets/tf_sources
       XGPU_TF_WORKER_KEY: /run/secrets/tf_worker

@@ -1,0 +1,103 @@
+- name: Prepare the NVIDIA runtime for containerd
+  hosts: kube_node
+  become: true
+  serial: 1
+  tasks:
+    - name: Check actual containerd configuration
+      ansible.builtin.command: containerd config dump
+      register: runtime
+      changed_when: false
+
+    - name: Add an NVIDIA handler without replacing the default runtime
+      when: "'nvidia-container-runtime' not in runtime.stdout"
+      block:
+        - name: Require an idle worker before restarting containerd
+          ansible.builtin.shell: |
+            set -eu
+            running=$(crictl ps --state Running -o json)
+            printf '%s' "$running" | python3 -c 'import json,sys; assert all(c["labels"].get("io.kubernetes.pod.namespace") == "kube-system" for c in json.load(sys.stdin)["containers"]), "Drain this worker first"'
+          changed_when: false
+        - ansible.builtin.command: nvidia-ctk runtime configure --runtime=containerd
+          changed_when: true
+        - ansible.builtin.systemd_service:
+            name: containerd
+            state: restarted
+
+    - ansible.builtin.file:
+        path: /etc/xgpu-agent
+        state: directory
+        mode: '0755'
+
+    - name: Stage the immutable agent binary for a read-only pod mount
+      ansible.builtin.copy:
+        src: "/usr/local/share/xgpu/agent-{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}"
+        dest: "/etc/xgpu-agent/agent-{{ xgpu_agent_revision }}"
+        mode: '0755'
+
+- name: Expose GPUs only on the training workers
+  hosts: kube_control_plane[0]
+  become: true
+  gather_facts: false
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  tasks:
+    - name: Label the selected workers
+      ansible.builtin.command: kubectl label node {{ item }} xgpu.io/training=gpu --overwrite
+      loop: "{{ groups['kube_node'] }}"
+      register: label
+      changed_when: "'not labeled' not in label.stdout"
+
+    - name: Install a dedicated RuntimeClass and NVIDIA device plugin
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: |
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: xgpu-system
+          ---
+          apiVersion: node.k8s.io/v1
+          kind: RuntimeClass
+          metadata:
+            name: xgpu-nvidia
+          handler: nvidia
+          ---
+          apiVersion: apps/v1
+          kind: DaemonSet
+          metadata:
+            name: xgpu-device-plugin
+            namespace: xgpu-system
+          spec:
+            selector:
+              matchLabels: {app: xgpu-device-plugin}
+            template:
+              metadata:
+                labels: {app: xgpu-device-plugin}
+              spec:
+                automountServiceAccountToken: false
+                runtimeClassName: xgpu-nvidia
+                nodeSelector: {xgpu.io/training: gpu}
+                containers:
+                  - name: device-plugin
+                    image: nvcr.io/nvidia/k8s-device-plugin:v0.17.1
+                    env:
+                      - {name: NVIDIA_VISIBLE_DEVICES, value: all}
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      capabilities: {drop: ["ALL"]}
+                    volumeMounts:
+                      - {name: plugins, mountPath: /var/lib/kubelet/device-plugins}
+                volumes:
+                  - name: plugins
+                    hostPath: {path: /var/lib/kubelet/device-plugins, type: Directory}
+      register: applied
+      changed_when: "'created' in applied.stdout or 'configured' in applied.stdout"
+
+    - name: Verify the promised number of GPUs before importing any worker
+      ansible.builtin.command: kubectl get node {{ item }} -o json
+      register: node
+      until: ((node.stdout | from_json).status.allocatable['nvidia.com/gpu'] | default(0) | int) == (xgpu_worker_gpus | int)
+      retries: 36
+      delay: 5
+      changed_when: false
+      loop: "{{ groups['kube_node'] }}"

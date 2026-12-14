@@ -288,8 +288,12 @@ class Job:
         inventory = ROOT / "inventory.json"
         variables = plan["inventory"]["all"]["vars"]
         if plan.get("agent"):
-            variables.update(xgpu_training=True, xgpu_tower=plan["agent"]["tower"],
-                             xgpu_gpu_expected=plan["gpu_expected"])
+            variables.update(xgpu_tower=plan["agent"]["tower"], xgpu_workload_image=plan.get("workload_image"),
+                             xgpu_worker_gpus=plan.get("worker_gpus", 0),
+                             xgpu_agent_revision=(TEMPLATES / "agent.commit").read_text().strip())
+            for host in plan["inventory"]["all"]["hosts"].values():
+                if host["xgpu_role"] != "control_plane":
+                    host.update(xgpu_training=True, xgpu_gpu_expected=plan["gpu_expected"])
         inventory.write_text(json.dumps(plan["inventory"]))
         ansible = {
             "ANSIBLE_PRIVATE_KEY_FILE": str(key),
@@ -302,6 +306,11 @@ class Job:
             "ANSIBLE_RETRY_FILES_ENABLED": "0",
             "ANSIBLE_STDOUT_CALLBACK": "default",
         }
+        if self.job["intent"] in ("health", "backup"):
+            self.phase("ANSIBLE")
+            self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "maintenance.yml"),
+                        "-e", "operation=" + self.job["intent"], extra=ansible, timeout=TIMEOUTS["ansible"])
+            return
         if "ansible" in plan["stages"]:
             self.phase("ANSIBLE")
             self.stream(
@@ -311,6 +320,10 @@ class Job:
             )
         if "kubespray" in plan["stages"]:
             self.kubespray(plan["kubespray"], inventory, ansible)
+            self.cwd = ROOT
+            if plan.get("workload_image"):
+                self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "gpu.yml"),
+                            extra=ansible, timeout=TIMEOUTS["ansible"])
 
         if plan.get("agent"):
             self.phase("AGENT")
@@ -322,7 +335,9 @@ class Job:
 
         nodes = rpc("enroll", self.lease())
         hosts = plan["inventory"]["all"]["hosts"]
-        if not nodes or set(nodes) != set(hosts):
+        cluster = bool(plan.get("workload_image"))
+        expected = {name for name, host in hosts.items() if host["xgpu_role"] == ("worker" if cluster else "vps")}
+        if not nodes or set(nodes) != expected:
             raise ValueError("Unexpected enrollment response")
         tokens = [node["token"] for node in nodes.values() if node["token"]]
         previous = self.log.redact
@@ -335,7 +350,7 @@ class Job:
                 if token:
                     (folder / f"{name}.env").write_text(
                         f"XGPU_BACKEND_URL={plan['agent']['tower']}\nXGPU_SERVER_TOKEN={token}\n"
-                        "XGPU_RUNNER=docker\nXGPU_GPUS=auto\n"
+                        f"XGPU_RUNNER={'native' if cluster else 'docker'}\nXGPU_GPUS=auto\n"
                         "XGPU_CAPABILITIES=batch-inference,image-generation,lora-finetune,inference-server\n"
                     )
                 if info["collector"]:
@@ -344,7 +359,7 @@ class Job:
                                    xgpu_otel_enabled=bool(info["collector"]), xgpu_delivery_dir=str(folder))
             inventory.write_text(json.dumps(plan["inventory"]))
             self.stream(
-                "ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "enroll.yml"),
+                "ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / ("pods.yml" if cluster else "enroll.yml")),
                 extra={**ansible, "ANSIBLE_ROLES_PATH": str(TEMPLATES / "ansible" / "roles")},
                 timeout=TIMEOUTS["ansible"],
             )
@@ -374,7 +389,7 @@ class Job:
         job = self.job
         sha = self.checkout_template() if job.get("template") else self.checkout_git()
         self.init()
-        if job["intent"] == "configure":
+        if job["intent"] in ("configure", "health", "backup"):
             self.configure(rpc)
         elif job["plan"]:
             self.apply()

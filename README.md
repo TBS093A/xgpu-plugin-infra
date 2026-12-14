@@ -266,3 +266,25 @@ environment file. Infra retains an encrypted retry copy until registration is co
 allows retries for 24 hours. Use Configure to retry. If the first import response was lost or
 the retry window expired and the host has no credentials, recover the token in Tower. Existing
 agents reuse their credentials. This flow excludes repository stacks and Kubernetes.
+
+### Kubespray GPU workers and maintenance
+
+Core template clusters with GPU workers use the same project Tower settings as VPS agents.
+On the Infra service set `XGPU_K8S_WORKLOAD_IMAGE` to an operator-approved, pullable image
+(`registry/path@sha256:<64 lowercase hex characters>`) with the native training tools required
+by the jobs. Plan again after changing the image. Only run trusted workloads in this mode.
+The agent runs as UID 10001 in the same pod as its native tasks. Each worker reserves all
+its advertised GPUs. The control plane receives no agent credentials.
+
+Bootstrap installs drivers and Toolkit on GPU workers. After Kubespray the runner configures
+containerd, the xgpu-nvidia RuntimeClass and NVIDIA device plugin for the labeled nodes.
+Use dedicated clusters without an existing GPU operator or conflicting device plugin.
+Infra checks allocatable GPUs before requesting tokens. In xgpu-system each node gets its
+own Secret and node-specific DaemonSet with a read-only mount of the pinned agent binary.
+Restrict namespace access and enable encryption of Secrets at rest. Remove orphaned Secrets
+and DaemonSets when retiring individual workers. A local etcd backup also contains Secrets.
+
+From Overview, Cluster health checks the API, node readiness and etcd. Back up etcd also saves
+and validates a snapshot under /var/backups/xgpu-etcd on the first control-plane host.
+Copy backups off-node and manage retention separately. Reconcile cluster reruns bootstrap and
+Kubespray cluster.yml and can disrupt workloads. Schedule it during a maintenance window.
