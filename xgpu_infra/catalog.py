@@ -6,8 +6,9 @@ import json
 import os
 import re
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 import httpx
 from botocore.exceptions import BotoCoreError, ClientError
@@ -17,12 +18,16 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 Provider = Literal["hetzner", "aws", "ovh", "azure", "gcp"]
 
 
+Location = Annotated[str, Field(pattern=r"^[A-Za-z0-9-]{1,63}$")]
+
+
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: int = Field(gt=0)
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
     provider: Provider
-    location: str = Field(pattern=r"^[A-Za-z0-9-]{1,63}$")
+    location: Location
+    allowed_locations: list[Location] = Field(default_factory=list, max_length=100)
     credentials: dict[str, SecretStr] = Field(exclude=True, repr=False)
 
     def secret(self, key: str) -> str:
@@ -41,6 +46,10 @@ class ServerType(BaseModel):
     gpu_count: int | None = None
     gpu_model: str | None = None
     enabled: bool | None = None
+    architecture: str | None = None
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    hourly_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=10)
+    monthly_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=10)
 
 
 class CatalogError(RuntimeError):
@@ -84,6 +93,7 @@ def _pages():
 
 def hetzner(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
     headers = _auth(p.secret("token"))
+    currency = _get(client, "https://api.hetzner.cloud/v1/pricing", headers=headers).json()["pricing"]["currency"]
     for page in _pages():
         doc = _get(
             client,
@@ -97,6 +107,7 @@ def hetzner(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
             if p.location not in (locations or prices):
                 continue
             loc = locations.get(p.location, {})
+            price = prices.get(p.location, {})
             yield ServerType(
                 sku=row["name"],
                 name=row["name"],
@@ -104,6 +115,10 @@ def hetzner(p: Profile, client: httpx.Client) -> Iterator[ServerType]:
                 ram_mib=round(row["memory"] * 1024),
                 disk_gb=row["disk"],
                 enabled=loc.get("available"),
+                architecture=row.get("architecture"),
+                currency=currency,
+                hourly_net=price.get("price_hourly", {}).get("net"),
+                monthly_net=price.get("price_monthly", {}).get("net"),
             )
         if not doc["meta"]["pagination"]["next_page"]:
             return

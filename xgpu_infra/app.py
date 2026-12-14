@@ -44,6 +44,8 @@ MANIFEST_PATH = Path(__file__).resolve().parent.parent / "plugin.manifest.json"
 
 CLOUD_OPERATIONS = {
     "infra.list_profiles": lambda c, pid, data: {"items": c.accounts(pid)},
+    "infra.disconnect_profile": lambda c, pid, data: c.disconnect(pid, str(data["profile"])),
+    "infra.estimate_costs": lambda c, pid, data: {"items": c.costs(pid)},
     "infra.refresh_catalog": lambda c, pid, data: c.refresh(pid, str(data["profile"])),
     "infra.list_server_types": lambda c, pid, data: {
         "items": c.types(pid, str(data.get("profile", "")), str(data.get("search", "")))

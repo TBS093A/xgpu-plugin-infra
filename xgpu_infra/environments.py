@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,6 +30,7 @@ class Environment(BaseModel):
 class CatalogStore(Protocol):
     def save_catalog(self, pid: int, profile: str, data: dict) -> None: ...
     def catalogs(self, pid: int) -> dict[str, dict]: ...
+    def clear_catalog(self, pid: int, profile: str) -> None: ...
     def environments(self, pid: int) -> list[dict]: ...
     def save_environment(self, pid: int, name: str, revision: int, data: dict) -> None: ...
 
@@ -55,6 +57,9 @@ class SqlCatalogStore:
                ON CONFLICT(project_id,profile) DO UPDATE SET snapshot=excluded.snapshot""",
             (pid, profile, json.dumps(data)),
         )
+
+    def clear_catalog(self, pid: int, profile: str) -> None:
+        self._execute("DELETE FROM cloud_catalogs WHERE project_id=? AND profile=?", (pid, profile))
 
     def catalogs(self, pid: int) -> dict[str, dict]:
         return {
@@ -94,29 +99,60 @@ def _identity(p: Profile) -> dict:
     return {"profile": p.name, "provider": p.provider, "location": p.location}
 
 
+def _regions(pid: int) -> dict[str, Profile]:
+    # Only an operator may grant additional regions. '@' cannot occur in profile names.
+    result = profiles(pid)
+    for source in list(result.values()):
+        for location in source.allowed_locations:
+            if location != source.location:
+                result[f"{source.name}@{location}"] = source.model_copy(update={"location": location})
+    return result
+
+
+def estimate(pools: list[dict]) -> dict:
+    currencies = {p["type"].get("currency") for p in pools}
+    if len(currencies) != 1 or None in currencies:
+        return {}
+    totals = {"currency": currencies.pop()}
+    for key in ("hourly_net", "monthly_net"):
+        if all(p["type"].get(key) is not None for p in pools):
+            amount = sum(Decimal(p["type"][key]) * p["count"] for p in pools)
+            totals[key] = format(amount, "f")
+    return totals
+
+
 class ProjectCloud:
     def __init__(self, store: CatalogStore):
         self.store = store
 
     def _snapshots(self, pid: int):
         saved = self.store.catalogs(pid)
-        for profile in profiles(pid).values():
-            meta = _identity(profile)
-            snapshot = saved.get(profile.name, {})
+        for key, profile in _regions(pid).items():
+            meta = {**_identity(profile), "profile": key}
+            snapshot = saved.get(key, {})
             if any(snapshot.get(k) != v for k, v in meta.items()):
                 snapshot = {}
             rows = snapshot.get("types", [])
-            yield {**meta, "refreshed_at": snapshot.get("refreshed_at"), "type_count": len(rows)}, rows
+            yield {
+                **meta, "refreshed_at": snapshot.get("refreshed_at"), "type_count": len(rows),
+                "status": "Cached" if rows else "Ready to connect",
+            }, rows
 
     def accounts(self, pid: int) -> list[dict]:
         return [meta for meta, _ in self._snapshots(pid)]
 
+    def disconnect(self, pid: int, name: str) -> dict:
+        if name not in _regions(pid):
+            raise ValueError("No matching cloud profile in this project")
+        self.store.clear_catalog(pid, name)
+        return {"profile": name, "status": "Disconnected"}
+
     def refresh(self, pid: int, name: str) -> dict:
-        profile = profiles(pid).get(name)
+        profile = _regions(pid).get(name)
         if not profile:
             raise ValueError("No matching cloud profile in this project")
-        rows = [item.model_dump() for item in fetch_types(profile)]
-        meta = {**_identity(profile), "refreshed_at": datetime.now(UTC).isoformat()}
+        rows = [item.model_dump(mode="json") for item in fetch_types(profile)]
+        meta = {**_identity(profile), "profile": name, "refreshed_at": datetime.now(UTC).isoformat()}
         self.store.save_catalog(pid, name, {**meta, "types": rows})
         return {**meta, "type_count": len(rows)}
 
@@ -140,6 +176,20 @@ class ProjectCloud:
                 )
         return result
 
+    def costs(self, pid: int) -> list[dict]:
+        grouped = {}
+        for env in self.store.environments(pid):
+            price = env.get("monthly_net")
+            currency = env.get("currency") if price is not None else None
+            row = grouped.setdefault(currency, {
+                "currency": currency or "Unpriced", "environments": 0, "nodes": 0, "monthly_net": None,
+            })
+            row["environments"] += 1
+            row["nodes"] += env["nodes"]
+            if price is not None:
+                row["monthly_net"] = format(Decimal(row["monthly_net"] or "0") + Decimal(price), "f")
+        return list(grouped.values())
+
     def save(self, pid: int, spec: Environment) -> dict[str, Any]:
         snapshot = next(
             ((meta, items) for meta, items in self._snapshots(pid) if meta["profile"] == spec.profile), None
@@ -152,7 +202,7 @@ class ProjectCloud:
         def pool(role: str, sku: str, count: int):
             if sku not in types or types[sku].enabled is False:
                 raise ValueError("Select an unrestricted SKU from this profile's catalog")
-            return {"role": role, "count": count, "type": types[sku].model_dump()}
+            return {"role": role, "count": count, "type": types[sku].model_dump(mode="json")}
 
         if spec.kind == "vps":
             if spec.control_plane_count or spec.control_plane_sku:
@@ -171,6 +221,7 @@ class ProjectCloud:
             "location": meta["location"],
             "catalog_at": meta["refreshed_at"],
             "pools": pools,
+            **estimate(pools),
             "project_id": pid,
             "state_key": f"projects/{pid}/environments/{spec.name}/terraform.tfstate",
             "revision": spec.revision + 1,

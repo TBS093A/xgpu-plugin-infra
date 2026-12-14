@@ -40,7 +40,7 @@ Without a DSN the container uses SQLite at /data/infra.db. Changing stores does 
 
 Add `compose.catalog.yml` to the Compose files and set `XGPU_CLOUD_PROFILES_FILE` to an absolute private JSON file outside the checkout. The plugin runs as UID 10001 and needs read access to that mount. Keep credentials out of operation arguments, environment names, images and logs. Core records operation arguments. For deployments without Compose, mount the file read-only and set `XGPU_CLOUD_PROFILES` to its path inside the container.
 
-The file is an array of profiles. Each profile is scoped to one Core project and one region or zone. Use a new profile name for a different account. The sample below shows the shape only. Replace the placeholder through the deployment's secret management system.
+The file is an array of profiles. Each profile is scoped to one Core project and a default region or zone. Optionally grant other regions using `allowed_locations`. Each extra region appears as `name@region` with its own cached offers. Use a new profile name for a different account. The sample below shows the shape only. Replace the placeholder through the deployment's secret management system.
 
 ```json
 [
@@ -49,6 +49,7 @@ The file is an array of profiles. Each profile is scoped to one Core project and
     "name": "lab-fsn",
     "provider": "hetzner",
     "location": "fsn1",
+    "allowed_locations": ["hel1"],
     "credentials": {"token": "<read-only token>"}
   }
 ]
@@ -64,10 +65,14 @@ The file is an array of profiles. Each profile is scoped to one Core project and
 
 Use read-only provider grants. An operator must rotate supplied temporary tokens. OAuth credentials for Azure and OVH or a Google service account allow the adapter to acquire an access token during refresh. Profiles are read on demand. A replaced bind-mounted file can require recreating the plugin container.
 
-1. Select the Core project in **Cloud catalog**. Refresh the profile. A failed or empty refresh preserves the previous snapshot. Check the refresh timestamp before planning. Large catalogs can exceed the Core transport timeout. Check the timestamp before retrying.
+1. Select the Core project in **Cloud catalog**. Use **Connect / refresh** on an authorized regional profile to test access and cache the returned catalog. **Clear catalog** deletes that snapshot and retains saved definitions. To revoke access, remove the grant from the secret file and rotate the provider credential. A failed or empty refresh preserves the previous snapshot. Check the refresh timestamp before planning. Large catalogs can exceed the Core transport timeout. Check the timestamp before retrying.
 2. Select **Define environment** on a type. Enter a unique name, image, target consumer and node count. Kubespray definitions use this SKU for workers and a separate control-plane SKU with 1, 3 or 5 nodes. The image is a reference for later provisioning and is not validated against the cloud.
 3. Review totals in **Environments**. Edits use optimistic revision checks. Definitions retain the selected machine specifications and a Terraform state key scoped to project and environment. No CLI, cloud provisioning, billing queries, agent deployment or cluster operations run here.
 
-For MCP, provide the Core project in `params.project_id`. Read operations are `infra.list_profiles`, `infra.list_server_types` (optional profile and search) and `infra.list_environments`. Writes are `infra.refresh_catalog` and `infra.save_environment`. They require project write access, the appropriate plugin scope and any configured operator allowlist. Group membership is not inferred from a project ID.
+For MCP, provide the Core project in `params.project_id`. Read operations are `infra.list_profiles`, `infra.list_server_types` (optional profile and search), `infra.list_environments` and `infra.estimate_costs`. Writes are `infra.refresh_catalog`, `infra.disconnect_profile` and `infra.save_environment`. They require project write access, the appropriate plugin scope and any configured operator allowlist. Group membership is not inferred from a project ID.
 
 A listed type does not guarantee capacity. Restriction, regional activation and stock signals differ across providers. Unknown fields remain unset. Disk sizes describe the provider's included or instance storage, and GPU counts describe attached accelerators where reported. No separate disks, optional accelerators, or rates are inferred.
+
+### Cost estimates
+
+Hetzner profiles read the account currency from /pricing and regional net prices from /server_types. Both endpoints must be accessible. The estimates cover compute only. Monthly and hourly rates are alternative scenarios. Saved definitions retain prices as of catalog_at until explicitly updated. Project totals separate currencies and put missing monthly prices in an Unpriced row. AWS, Azure, GCP and OVH expose sizing only in this version. No provider invoice or usage records are fetched.

@@ -95,6 +95,8 @@ def test_regional_adapters(provider, body, sku):
     def respond(request):
         assert request.headers["Authorization"] == "Bearer fixture"
         assert request.url.scheme == "https"
+        if request.url.path == "/v1/pricing":
+            return httpx.Response(200, json={"pricing": {"currency": "EUR"}})
         return httpx.Response(200, json=body)
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
@@ -208,3 +210,58 @@ def test_project_catalog_and_environment_api(monkeypatch, tmp_path, store_factor
     assert cluster["state_key"] == f"projects/{pid}/environments/train/terraform.tfstate"
     assert store_factory().environments(pid) == [cluster]
     assert not call("list_environments", project=pid + 1)["items"]
+
+
+def test_regional_connections_and_costs(monkeypatch, tmp_path, store_factory):
+    from xgpu_infra.environments import Environment, ProjectCloud
+
+    pid = int(uuid4().hex[:7], 16)
+    path = tmp_path / "profiles.json"
+    path.write_text(json.dumps([{
+        "name": "dev", "project_id": pid, "provider": "hetzner", "location": "fsn1",
+        "allowed_locations": ["hel1"], "credentials": {"token": "private-fixture"},
+    }]))
+    monkeypatch.setenv("XGPU_CLOUD_PROFILES", str(path))
+
+    def respond(request):
+        assert request.headers["Authorization"] == "Bearer private-fixture"
+        if request.url.path == "/v1/pricing":
+            return httpx.Response(200, json={"pricing": {"currency": "EUR"}})
+        assert request.url.path == "/v1/server_types"
+        return httpx.Response(200, json={
+            "server_types": [{
+                "name": "cx", "cores": 2, "memory": 4, "disk": 30, "architecture": "x86",
+                "prices": [{"location": loc, "price_monthly": {"net": rate}, "price_hourly": {"net": "0.011"}}
+                           for loc, rate in [("hel1", "5.10"), ("fsn1", "3.01")]],
+            }], "meta": {"pagination": {"next_page": None}},
+        })
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    cloud = ProjectCloud(store_factory())
+    with pytest.raises(ValueError):
+        cloud.refresh(pid, "dev@invalid")
+    with pytest.raises(ValueError):
+        cloud.refresh(pid + 1, "dev@hel1")
+    for profile in ("dev", "dev@hel1"):
+        cloud.refresh(pid, profile)
+    for name, profile in [("one", "dev"), ("two", "dev@hel1")]:
+        env = cloud.save(pid, Environment(name=name, profile=profile, sku="cx", count=3, image="linux"))
+        assert env["hourly_net"] == "0.033"
+    cloud = ProjectCloud(store_factory())
+    assert cloud.costs(pid) == [
+        {"currency": "EUR", "monthly_net": "24.33", "environments": 2, "nodes": 6}
+    ]
+    assert not cloud.costs(pid + 1)
+    assert "private-fixture" not in str(cloud.store.catalogs(pid))
+    cloud.disconnect(pid, "dev@hel1")
+    assert len(cloud.types(pid)) == 1
+    assert cloud.costs(pid)[0]["monthly_net"] == "24.33"
+
+
+def test_no_partial_or_mixed_estimates():
+    from xgpu_infra.environments import estimate
+
+    pool = {"count": 1, "type": {"monthly_net": "2.50", "currency": "EUR"}}
+    assert estimate([pool, {"count": 1, "type": {"currency": "USD"}}]) == {}
+    assert "monthly_net" not in estimate([pool, {"count": 2, "type": {"currency": "EUR"}}])
