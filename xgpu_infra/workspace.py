@@ -9,10 +9,12 @@ from threading import Lock
 from uuid import UUID
 
 import httpx
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 from psycopg.rows import dict_row
 
 from xgpu_infra import runs, templates
+from xgpu_infra.catalog import aws_client
 from xgpu_infra.environments import Environment, save_definition
 
 DDL = """
@@ -58,6 +60,40 @@ def releases():
             ),
             "offline": _cached["offline"],
         }
+
+
+def images(ctx, inp):
+    profile = ctx.cloud.vault.records(ctx.project_id)[inp.profile][1]
+    if profile.provider == "hetzner":
+        return {
+            "items": [
+                {"id": f"ubuntu-{v}", "label": f"Ubuntu {v} LTS"}
+                for v in ("24.04", "22.04")
+            ]
+        }
+    if profile.provider != "aws":
+        return {"items": []}
+    paths = {
+        f"/aws/service/canonical/ubuntu/server/noble/stable/current/{arch}/hvm/ebs-gp3/ami-id": arch
+        for arch in ("amd64", "arm64")
+    }
+    try:
+        entries = aws_client(profile, "ssm").get_parameters(Names=list(paths))[
+            "Parameters"
+        ]
+    except (ClientError, BotoCoreError):
+        return {"items": []}
+    return {
+        "items": [
+            {
+                "id": entry["Value"],
+                "label": "Ubuntu 24.04 LTS · " + paths[entry["Name"]],
+            }
+            for entry in entries
+            if entry["Name"] in paths
+            and re.fullmatch("ami-[0-9a-f]{8,17}", entry["Value"])
+        ]
+    }
 
 
 def sources(pid):

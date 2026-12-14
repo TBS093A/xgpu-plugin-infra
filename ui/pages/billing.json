@@ -22,7 +22,7 @@
             "operation": "infra.import_charges"
           },
           {
-            "operation": "infra.aws_charges"
+            "operation": "infra.provider_charges"
           }
         ],
         "input": {

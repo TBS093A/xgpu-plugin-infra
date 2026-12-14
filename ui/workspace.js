@@ -57,7 +57,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       : Number(n).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) + ' ' + (c || '');
   const read = (name, data = {}) => xgpu.read('infra.' + name, data);
   const write = (name, data) => xgpu.requestWrite('infra.' + name, data);
-  let inventory = [];
+  let images = [],
+    inventory = [];
   let busy = false,
     timer,
     mode = ctx.view,
@@ -440,7 +441,14 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         ) +
         input('count', cluster ? 'Workers' : 'Instances', draft.count, 'type="number" min="1" max="1000"') +
         '</div><div id="types"></div><div class="grid">' +
-        input('image', 'Linux image', draft.image || '') +
+        (images.length
+          ? pick(
+              'image',
+              'Linux image',
+              images.map((x) => [x.id, x.label]),
+              draft.image,
+            )
+          : input('image', 'Linux image', draft.image || '')) +
         (cluster
           ? pick(
               'control_plane_sku',
@@ -548,6 +556,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       await write('refresh_catalog', { profile: draft.profile });
       profile.status = 'Current';
     }
+    images = source.repo ? [] : (await read('images', { profile: draft.profile })).items || [];
+    if (draft.image && !images.some((x) => x.id === draft.image))
+      images.unshift({ id: draft.image, label: draft.image });
     types = (await read('list_server_types', { profile: draft.profile })).items;
     if (!types.length) throw Error('The selected region has no catalog entries.');
     step = 1;
@@ -566,7 +577,14 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       : current().p.output.runs.find((r) => r.environment === d.name) ||
         templates.find((t) => t.provider === d.provider && t.kind === d.kind);
     if (!previous) throw Error('No matching template or Git source.');
-    const body = { environment: d.name, intent, request: crypto.randomUUID(), ...src(previous) };
+    const body = {
+      environment: d.name,
+      intent,
+      request: Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0'))
+        .join('')
+        .replace(/^(........)(....)(....)(....)(.*)$/, '$1-$2-$3-$4-$5'),
+      ...src(previous),
+    };
     if (!previous.repo && previous.template) body.template = previous.template;
     if (plan)
       for (const k of [
@@ -724,22 +742,22 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         '</div><div id="totals"></div></section>',
     );
     if (!ctx.aggregate) {
-      const aws = chargeRows.filter((x) => x.mode === 'estimates' && x.provider === 'aws');
+      const accounts = chargeRows.filter((x) => x.mode === 'estimates' && ['aws', 'azure'].includes(x.provider));
       el('main').insertAdjacentHTML(
         'beforeend',
         '<section><h3>Provider statements</h3><p>Import one monthly total per environment and currency. Matching entries are replaced.</p><small>CSV · environment,provider,month,amount,currency · up to 1,024 characters per batch</small><footer><input id="statement" type="file" accept=".csv">' +
           btn('upload', 'Import CSV') +
           '</footer>' +
-          (aws.length
+          (accounts.length
             ? '<hr><div class="row">' +
               pick(
                 'awsEnv',
-                'AWS environment',
-                aws.map((x) => [x.name, x.name]),
+                'Environment',
+                accounts.map((x) => [x.name, x.provider + ' · ' + x.name]),
               ) +
               input('awsMonth', 'Month', new Date().toISOString().slice(0, 7), 'type="month"') +
-              btn('aws', 'Refresh Cost Explorer') +
-              '</div><small>Tagged UnblendedCost. Activate xgpu-project and xgpu-environment allocation tags before syncing. Current month is provisional.</small>'
+              btn('aws', 'Refresh provider charges') +
+              '</div><small>AWS UnblendedCost or Azure pre-tax cost. Configure xgpu-project and xgpu-environment allocation tags before syncing. Current month is provisional.</small>'
             : '') +
           '</section>',
       );
@@ -820,7 +838,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       await load();
     },
     aws: async () => {
-      await write('aws_charges', { environment: el('awsEnv').value, month: el('awsMonth').value });
+      await write('provider_charges', { environment: el('awsEnv').value, month: el('awsMonth').value });
       billingMode = 'actual';
       await load();
     },

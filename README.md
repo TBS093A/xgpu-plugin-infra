@@ -238,3 +238,14 @@ If apply fails or its result is lost, UNCERTAIN blocks the stack. Stop the worke
 - `ui/`: the plugin-owned pages compiled into the manifest by `python ui/build.py`.
 - CI validates `plugin.manifest.json` with Core's own contract code from `xgpu-backend` `develop`
   (`tests/test_manifest_contract.py`; locally: `XGPU_CORE_SRC=<xgpu-backend>/application_v2`).
+
+## Infrastructure workspace (1.14)
+
+Use the dashboard host with hierarchical frame support. The four pages replace the old form menu. Select a project before editing. All visible projects runs a separate authorized read per project and disallows writes. A failed read is marked as a partial result. Manage hierarchy opens the Core organization dashboard.
+
+- Overview shows topology from template groups and inventory. Host configuration and drift checks reuse the bound source. Removal always starts with a plan. Successful template configuration publishes Core compute nodes from that run only, excluding control-plane nodes. Harness and Artex see their allocations through the inventory capability.
+- Create uses built-in templates or the approved Git source list. The Code tab shows template files or the approved Git source descriptor. The wizard uses vault profiles, catalog prices and the selected project. AWS Ubuntu choices use regional public SSM parameters when permitted. A saved environment and its initial plan are committed together. Read the plan before approving. Logs are redacted and polled while active.
+- Billing separates monthly estimates from imported totals. For AWS and Azure, enable project and environment tags named xgpu-project and xgpu-environment. Grant ce:GetCostAndUsage or Azure Cost Management query access respectively. Refresh for a selected month and environment. UnblendedCost and PreTaxCost cover tagged usage only. Zero cost may indicate missing tags. For all providers you can import normalized CSV with header environment,provider,month,amount,currency and rows such as lab,hetzner,2026-12,31.25,EUR. Each upload replaces matching monthly totals for the selected project. For bulk automation pipe the same CSV with an additional project_id column to python -m xgpu_infra.charges inside the plugin container.
+- Settings loads stable Kubespray releases from GitHub with a 15 minute cache and bundled fallback. Selecting a release does not upgrade existing clusters. Saved credentials remain sealed by the dashboard and are never passed to the frame.
+
+Migration 10 adds cloud_charges to the plugin schema. Back up the schema before deployment. Earlier images refuse a newer schema.

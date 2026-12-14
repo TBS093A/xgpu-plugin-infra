@@ -1453,8 +1453,8 @@
       }
     },
     {
-      "name": "infra.aws_charges",
-      "summary": "Refresh tagged UnblendedCost from AWS Cost Explorer for one environment and month",
+      "name": "infra.provider_charges",
+      "summary": "Refresh tagged AWS or Azure charges for one environment and month",
       "mode": "sync",
       "mutating": true,
       "idempotent": true,
@@ -1475,6 +1475,30 @@
           "environment",
           "month"
         ]
+      }
+    },
+    {
+      "name": "infra.images",
+      "summary": "Select an Ubuntu image for a cloud profile",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
       }
     }
   ],
@@ -1509,7 +1533,8 @@
                     "infra.list_profiles",
                     "infra.list_server_types",
                     "infra.sources",
-                    "infra.get_runner_settings"
+                    "infra.get_runner_settings",
+                    "infra.images"
                   ],
                   "actions": [
                     {
@@ -1535,7 +1560,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "sde/XhtZTtNlYl5G3aoiLeOXGL955Tl8XNVVR9j4Aaw="
+                    "sha256": "n4ZfBgiKMig3xWK9Fx8MFIF8ymBdKhqnbpcpGNnWN1k="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1567,7 +1592,8 @@
                     "infra.list_profiles",
                     "infra.list_server_types",
                     "infra.sources",
-                    "infra.get_runner_settings"
+                    "infra.get_runner_settings",
+                    "infra.images"
                   ],
                   "actions": [
                     {
@@ -1587,7 +1613,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "sde/XhtZTtNlYl5G3aoiLeOXGL955Tl8XNVVR9j4Aaw="
+                    "sha256": "n4ZfBgiKMig3xWK9Fx8MFIF8ymBdKhqnbpcpGNnWN1k="
                   }
                 },
                 "children": []
@@ -1618,7 +1644,7 @@
                       "operation": "infra.import_charges"
                     },
                     {
-                      "operation": "infra.aws_charges"
+                      "operation": "infra.provider_charges"
                     }
                   ],
                   "input": {
@@ -1628,7 +1654,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "sde/XhtZTtNlYl5G3aoiLeOXGL955Tl8XNVVR9j4Aaw="
+                    "sha256": "n4ZfBgiKMig3xWK9Fx8MFIF8ymBdKhqnbpcpGNnWN1k="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -1672,7 +1698,7 @@
                     "title": "Settings",
                     "height": 390,
                     "version": 2,
-                    "sha256": "sde/XhtZTtNlYl5G3aoiLeOXGL955Tl8XNVVR9j4Aaw="
+                    "sha256": "n4ZfBgiKMig3xWK9Fx8MFIF8ymBdKhqnbpcpGNnWN1k="
                   }
                 },
                 "children": []

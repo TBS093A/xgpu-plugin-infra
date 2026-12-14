@@ -22,7 +22,8 @@
           "infra.list_profiles",
           "infra.list_server_types",
           "infra.sources",
-          "infra.get_runner_settings"
+          "infra.get_runner_settings",
+          "infra.images"
         ],
         "actions": [
           {
