@@ -10,6 +10,7 @@ GATES = [
     ("ci-policy", "CI trust & SHA-pin policy"),
     ("lint", "Lint"),
     ("unit-tests", "Tests"),
+    ("manifest-contract", "Manifest contract (Core develop)"),
     ("tests", "Build & bundle / smoke test"),
     ("ui-e2e", "UI tests (Playwright)"),
     ("semgrep", "SAST (Semgrep)"),
@@ -23,7 +24,7 @@ DELIVERY = [
     ("tag", "Release tag & GitHub Release"),
     ("deploy", "Deploy"),
 ]
-OPTIONAL = {"lint", "unit-tests", "tests", "ui-e2e", "semgrep", "iac", "sca-fs", "sca-image", "ci-policy", "push", "deploy"}
+OPTIONAL = {"lint", "unit-tests", "manifest-contract", "tests", "ui-e2e", "semgrep", "iac", "sca-fs", "sca-image", "ci-policy", "push", "deploy"}
 
 mode = os.environ.get("CI_MODE", "gate")
 build_result = os.environ.get("BUILD_RESULT", "")

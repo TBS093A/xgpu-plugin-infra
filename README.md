@@ -55,7 +55,9 @@ Every release publishes `ghcr.io/tbs093a/xgpu-plugin-infra:<version>` (and `:lat
 listens on port 8000. Environment:
 
 - `XGPU_DELEGATION_SECRET`: the backend's delegation key (required).
-- `XGPU_INFRA_DB` (default `/data/infra.db`, a volume): the inventory database.
+- `XGPU_INFRA_DB` (default `/data/infra.db`, a volume): the inventory database (SQLite, WAL; the
+  schema is versioned and migrated on start, and a database from a newer plugin version is refused).
+  Unset, the inventory lives in memory and is lost on restart.
 - `XGPU_CORE_URL` / `XGPU_CORE_TOKEN`: push the inventory to the xgpu Core API (without them host
   import and sync are disabled, see above).
 - `XGPU_INFRA_QUARANTINE_ROOT` (default `/data/quarantine`): the only directory scans may read.
@@ -66,3 +68,13 @@ docker run -d -p 8000:8000 -e XGPU_DELEGATION_SECRET=... ghcr.io/tbs093a/xgpu-pl
 
 Then install it in xgpu: Plugins -> Available on GitHub -> Install, with the service URL the
 backend reaches (in docker compose: `http://xgpu-plugin-infra:8000`).
+
+## Code layout
+
+- `handlers.py`: every manifest operation and capability as a typed handler (Pydantic input +
+  use case). The service refuses to start when the manifest and this registry disagree.
+- `app.py`: the HTTP adapter (delegation token, project scoping, domain errors -> HTTP).
+- `service.py` / `domain.py`: the inventory use cases and model; `ports.py`: the Core API port and
+  adapters; `store.py`: the inventory store.
+- CI validates `plugin.manifest.json` with Core's own contract code from `xgpu-backend` `develop`
+  (`tests/test_manifest_contract.py`; locally: `XGPU_CORE_SRC=<xgpu-backend>/application_v2`).
