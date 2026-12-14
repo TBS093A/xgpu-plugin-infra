@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1720,6 +1720,50 @@
       "output_schema": {
         "type": "object"
       }
+    },
+    {
+      "name": "infra.draft_graph",
+      "summary": "Resolve dependencies of a project draft without cloud access",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "template": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "design": {
+            "type": "string"
+          },
+          "pools": {
+            "type": "string"
+          },
+          "planes": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "revision",
+          "design",
+          "pools",
+          "planes",
+          "name"
+        ]
+      },
+      "output_schema": {
+        "type": "object"
+      }
     }
   ],
   "ui": {
@@ -1756,6 +1800,7 @@
                     "infra.get_runner_settings",
                     "infra.images",
                     "infra.preview_design",
+                    "infra.draft_graph",
                     "infra.list_workloads"
                   ],
                   "actions": [
@@ -1788,7 +1833,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "1/oW5TF3TPqcr/fbemj6k6XIgS2ghpK8xJrbTX3Q7xE="
+                    "sha256": "q6ALwAssm7d5oX8YkXD23RFIrpE3dCQdHum0pAhHm7Y="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1823,6 +1868,7 @@
                     "infra.get_runner_settings",
                     "infra.images",
                     "infra.preview_design",
+                    "infra.draft_graph",
                     "infra.list_workloads"
                   ],
                   "actions": [
@@ -1846,7 +1892,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "1/oW5TF3TPqcr/fbemj6k6XIgS2ghpK8xJrbTX3Q7xE="
+                    "sha256": "q6ALwAssm7d5oX8YkXD23RFIrpE3dCQdHum0pAhHm7Y="
                   }
                 },
                 "children": []
@@ -1887,7 +1933,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "1/oW5TF3TPqcr/fbemj6k6XIgS2ghpK8xJrbTX3Q7xE="
+                    "sha256": "q6ALwAssm7d5oX8YkXD23RFIrpE3dCQdHum0pAhHm7Y="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -1934,7 +1980,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "1/oW5TF3TPqcr/fbemj6k6XIgS2ghpK8xJrbTX3Q7xE="
+                    "sha256": "q6ALwAssm7d5oX8YkXD23RFIrpE3dCQdHum0pAhHm7Y="
                   }
                 },
                 "children": []

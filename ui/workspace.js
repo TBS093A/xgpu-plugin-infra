@@ -9,6 +9,7 @@
     );
   const style = document.createElement('style');
   style.textContent = `
+.depGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:18px}.depList,.dep{display:flex;flex-direction:column;gap:6px;min-width:0}.depList{position:relative}.depList+.depList:before{content:"→";position:absolute;left:-17px;top:50px;color:var(--a)}button.dep{align-items:flex-start;text-align:left;padding:12px;overflow-wrap:anywhere}button.dep.active{border-color:var(--a);background:#443757}.dep small:first-child{color:var(--a);font-size:10px;letter-spacing:1px}@media(max-width:580px){.depGrid{grid-template-columns:1fr}.depList+.depList:before{display:none}}
 :root{color-scheme:dark;font:14px/1.48 Inter,system-ui,sans-serif;color:#edf2f2;background:#252d31;--line:#455257;--a:#d5bbff}
 *{box-sizing:border-box}body{margin:0;padding:2px 3px 20px} header,.row,footer,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,footer{justify-content:space-between}
 h2,h3,p{margin:0}h2{font-size:20px;letter-spacing:-.4px}h3{font-size:15px}small,.muted,label{color:#b4c3c9;font-size:12px}
@@ -559,6 +560,78 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       if (el('poolTarget')) selectedPool().consumer = el('poolTarget').value;
     }
   }
+  let dependencyGraph;
+  function dependencies(focus) {
+    const { nodes, edges, draft: unsized } = dependencyGraph;
+    const current =
+      nodes.find((n) => n.id === focus) || nodes.find((n) => n.kind === 'compute' && n.id !== 'jump') || nodes[0];
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    function related(from, to) {
+      const ids = new Set();
+      function visit(id) {
+        for (const link of edges)
+          if (link[from] === id && !ids.has(link[to])) {
+            ids.add(link[to]);
+            visit(link[to]);
+          }
+      }
+      visit(current.id);
+      return [...ids].map((id) => byId.get(id));
+    }
+    function card(n) {
+      return (
+        '<button class="dep ' +
+        (n === current ? 'active' : '') +
+        '" data-a="dependency" data-v="' +
+        e(n.id) +
+        '"><small>' +
+        e(n.kind.toUpperCase()) +
+        '</small><b>' +
+        e(n.label) +
+        '</b><small>' +
+        e(n.detail) +
+        '</small></button>'
+      );
+    }
+    const column = (title, list, empty) =>
+      '<div class="depList"><h3>' +
+      title +
+      ' · ' +
+      list.length +
+      '</h3>' +
+      (list.map(card).join('') || '<small>' + empty + '</small>') +
+      '</div>';
+    show(
+      '<section><header><h3>Dependencies · ' +
+        nodes.length +
+        ' resources</h3>' +
+        btn('resumeDesign', '← Diagram') +
+        '</header><p class="muted">' +
+        (unsized ? 'Draft · GPU software is resolved after sizing. ' : '') +
+        'Select a resource to trace all upstream and downstream dependencies. This view describes the design before Terraform planning.</p>' +
+        '<div class="depGrid">' +
+        column('Requires', related('to', 'from'), 'No prerequisites') +
+        '<div class="depList"><h3>Selected</h3>' +
+        card(current) +
+        '</div>' +
+        column('Used by', related('from', 'to'), 'No dependents') +
+        '</div></section>' +
+        '<section><h3>All resources</h3><div class="grid">' +
+        nodes.map(card).join('') +
+        '</div></section>',
+    );
+  }
+  function draftPayload() {
+    const list = workerPools(draft).map(({ slot, count, consumer }) => ({ slot, count, consumer }));
+    return {
+      template: source.id,
+      revision: draftVersion,
+      name: draft.name,
+      planes: draft.control_plane_count,
+      pools: JSON.stringify(list),
+      design: JSON.stringify(draft.design),
+    };
+  }
   function designPage() {
     const scroll = el('board')?.parentElement.scrollLeft || 0;
     header((draft.name || source.name) + ' · Designer', btn('back', 'Overview'));
@@ -568,6 +641,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           ? btn('addPool', '+ Worker pool', 'primary')
           : '') +
         btn('resetLayout', 'Auto layout') +
+        btn('dependencies', 'Dependencies') +
         btn('designCode', offline ? 'Template code' : 'Preview HCL') +
         '</div></header>' +
         (offline
@@ -644,7 +718,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         throw Error('A worker destination is unavailable in this project.');
     }
     const proposal = JSON.stringify({ ...base, environment: draft.name, template: source.id });
-    previewFile = (await read('preview_design', { proposal, ...(extra_pools ? { extra_pools } : {}) })).hcl;
+    const result = await read('preview_design', { proposal, ...(extra_pools ? { extra_pools } : {}) });
+    previewFile = result.hcl;
+    dependencyGraph = result.graph;
   }
   function codePreview() {
     return (
@@ -717,7 +793,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.20.0',
+      'Infrastructure · 1.21.0',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -1524,15 +1600,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       readInspector();
       if (draft.name && !/^[a-z][a-z0-9-]{0,47}$/.test(draft.name))
         throw Error('Use a lowercase draft name with up to 48 letters, digits or hyphens.');
-      const list = workerPools(draft).map(({ slot, count, consumer }) => ({ slot, count, consumer }));
-      const payload = {
-        template: source.id,
-        revision: draftVersion,
-        name: draft.name,
-        planes: draft.control_plane_count,
-        pools: JSON.stringify(list),
-        design: JSON.stringify(draft.design),
-      };
+      const payload = draftPayload();
       await write('save_design_draft', payload);
       registry = await read('list_workloads');
       draftVersion = registry.drafts[source.id].revision;
@@ -1583,6 +1651,13 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     resetLayout: () => {
       draft.design.layout = {};
       designPage();
+    },
+    dependency: dependencies,
+    dependencies: async () => {
+      readInspector();
+      if (offline) dependencyGraph = await read('draft_graph', draftPayload());
+      else await generated();
+      dependencies();
     },
     designCode: async () => {
       readInspector();

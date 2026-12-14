@@ -34,6 +34,7 @@ from xgpu_infra import (
     designer,
     enrollment,
     provisioned,
+    resource_graph,
     runner_settings,
     templates,
     workloads,
@@ -135,6 +136,8 @@ def template_policy(store, db, row, definition):
         if row["intent"] == "configure":
             enrollment.require_route(policy)
     policy["workloads"] = workloads.resolve(definition, policy.get("agent", {}).get("collector"))
+    if definition.get("design"):
+        policy["resource_graph"] = resource_graph.build(definition, policy["workloads"])
     if "kubespray" in template.stages:
         policy["kubespray"] = release
     return policy

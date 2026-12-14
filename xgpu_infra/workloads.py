@@ -161,7 +161,7 @@ class DraftInput(BaseModel):
     name: str = Field(pattern=r"^([a-z][a-z0-9-]{0,47})?$")
 
 
-def save_draft(ctx, inp):
+def draft_body(inp):
     from xgpu_infra import templates
 
     template = templates.get(inp.template)
@@ -178,14 +178,16 @@ def save_draft(ctx, inp):
         raise ValueError("Select 1, 3 or 5 control planes")
     if sum(p.count for p in pools) + inp.planes > 200:
         raise ValueError("Up to 200 nodes")
-    body = json.dumps(
-        {
-            "name": inp.name,
-            "planes": inp.planes,
-            "design": design.model_dump(),
-            "pools": raw,
-        }
-    )
+    return {
+        "name": inp.name,
+        "planes": inp.planes,
+        "design": design.model_dump(),
+        "pools": raw,
+    }
+
+
+def save_draft(ctx, inp):
+    body = json.dumps(draft_body(inp))
     with ctx.svc.store.state_connection() as db:
         if inp.revision == 0:
             row = db.execute(

@@ -369,3 +369,12 @@ publish immutable versioned metadata with `infra.publish_workload` using signed
 project delegation, their own namespace and cloud write permission. Published
 metadata cannot execute code. Only bundled roles can be scheduled by the runner.
 Disabling the collector skips installation and does not uninstall an existing one.
+
+### Resource dependencies
+
+Open **Dependencies** in Designer to inspect prerequisites and dependents.
+The logical graph covers bundled AWS and Hetzner designs. It is not a Terraform
+state inventory or a prediction of provider changes. Drafts omit GPU-dependent
+software until sizing. Connected previews and new design runs use the same
+graph builder and resolved workload versions. Graph schema 1 represents edges
+from prerequisite to dependent. Canvas coordinates do not affect the graph.

@@ -13,7 +13,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 from psycopg.rows import dict_row
 
-from xgpu_infra import designer, runs, templates
+from xgpu_infra import designer, resource_graph, runs, templates
 from xgpu_infra.catalog import aws_client
 from xgpu_infra.environments import Environment, save_definition
 
@@ -170,7 +170,8 @@ def preview_design(ctx, inp):
     template = templates.for_environment(definition, data["template"])
     if not definition.get("design"):
         raise ValueError("Missing design")
-    return {"hcl": designer.render(definition), "template": template.id}
+    return {"hcl": designer.render(definition), "template": template.id,
+            "graph": resource_graph.preview(ctx, definition)}
 
 
 def submit(ctx, inp):

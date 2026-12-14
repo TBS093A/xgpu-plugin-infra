@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from xgpu_infra import (
     charges,
     enrollment,
+    resource_graph,
     runner_settings,
     runs,
     templates,
@@ -432,6 +433,7 @@ OPERATIONS: dict[str, Handler] = {
     "infra.get_runner_settings": Handler(NoInput, _runner_settings(False), (), _P),
     "infra.save_runner_settings": Handler(SettingsInput, _runner_settings(True), (), Policy.SIGNED_PROJECT),
     # plugin-owned views
+    "infra.draft_graph": Handler(workloads.DraftInput, resource_graph.draft_graph, (), _P),
     "infra.list_workloads": Handler(NoInput, workloads.catalog, (), _P),
     "infra.publish_workload": Handler(workloads.Publish, workloads.publish),
     "infra.save_design_draft": Handler(workloads.DraftInput, workloads.save_draft, (), Policy.SIGNED_PROJECT),
