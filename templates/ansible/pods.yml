@@ -1,5 +1,5 @@
 - name: Deploy optional worker telemetry
-  hosts: kube_node
+  hosts: xgpu_agents
   become: true
   roles:
     - role: collector
@@ -13,7 +13,7 @@
     KUBECONFIG: /etc/kubernetes/admin.conf
   tasks:
     - ansible.builtin.include_tasks: worker.yml
-      loop: "{{ groups['kube_node'] }}"
+      loop: "{{ groups['xgpu_agents'] }}"
       loop_control:
         loop_var: worker
       vars:

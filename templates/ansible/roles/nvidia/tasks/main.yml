@@ -8,7 +8,7 @@
     nvidia_present: "{{ pci.stdout is search(' (0300|0302|0380): 10de:') }}"
 
 - name: Prepare training compute nodes
-  when: xgpu_training | bool
+  when: xgpu_training | bool or (xgpu_role == 'worker' and xgpu_gpu_expected | bool)
   block:
     - name: Detect a previously enrolled host
       ansible.builtin.stat:
@@ -29,6 +29,7 @@
         url: "{{ xgpu_tower }}/health/live"
         follow_redirects: none
         timeout: 12
+      when: xgpu_training | bool
 
 - name: Prepare Docker for standalone agents
   when: xgpu_training | bool and xgpu_role == 'vps'
@@ -51,7 +52,7 @@
         state: started
 
 - name: Install and verify GPU runtime on training hosts
-  when: nvidia_present and xgpu_training | bool
+  when: nvidia_present and (xgpu_training | bool or (xgpu_role == 'worker' and xgpu_gpu_expected | bool))
   block:
     - name: Probe an existing driver
       ansible.builtin.command: nvidia-smi -L

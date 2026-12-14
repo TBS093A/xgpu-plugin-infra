@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.18.0",
+  "version": "1.19.0",
   "kind": "integration",
   "core_api_range": ">=2.2.0,<3.0.0",
   "tool_namespace": "infra",
@@ -1454,6 +1454,10 @@
           "design": {
             "type": "string",
             "description": "Serialized network settings and diagram layout"
+          },
+          "extra_pools": {
+            "type": "string",
+            "description": "Additional worker pools, serialized as a JSON list"
           }
         },
         "required": [
@@ -1577,6 +1581,10 @@
         "properties": {
           "proposal": {
             "type": "string"
+          },
+          "extra_pools": {
+            "type": "string",
+            "description": "Additional worker pools, serialized as a JSON list"
           }
         },
         "required": [
@@ -1585,6 +1593,47 @@
       },
       "output_schema": {
         "type": "object"
+      }
+    },
+    {
+      "name": "infra.release_worker",
+      "summary": "Release a drained Kubernetes worker from its current destination",
+      "description": "Release only after workloads and agents have stopped.",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:allocate"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "external_uid",
+          "resource_version",
+          "drained"
+        ],
+        "properties": {
+          "external_uid": {
+            "type": "string",
+            "title": "Machine ID"
+          },
+          "resource_version": {
+            "type": "integer",
+            "title": "Inventory revision"
+          },
+          "drained": {
+            "type": "boolean",
+            "title": "I confirm all workloads and agents have stopped (release only)"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "machine": {
+            "type": "object"
+          }
+        }
       }
     }
   ],
@@ -1638,6 +1687,9 @@
                     },
                     {
                       "operation": "infra.destroy_machine"
+                    },
+                    {
+                      "operation": "infra.release_worker"
                     }
                   ],
                   "input": {
@@ -1647,7 +1699,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "iiBAITHdAVCXNZKbi7RlzOI9NQsLmxJ3+V+HZUmfWSE="
+                    "sha256": "s8ml2TBRf8E0jWkT3ZJ+Dz8qcnwrCOc84LG0nb0SLG8="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -1701,7 +1753,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "iiBAITHdAVCXNZKbi7RlzOI9NQsLmxJ3+V+HZUmfWSE="
+                    "sha256": "s8ml2TBRf8E0jWkT3ZJ+Dz8qcnwrCOc84LG0nb0SLG8="
                   }
                 },
                 "children": []
@@ -1742,7 +1794,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "iiBAITHdAVCXNZKbi7RlzOI9NQsLmxJ3+V+HZUmfWSE="
+                    "sha256": "s8ml2TBRf8E0jWkT3ZJ+Dz8qcnwrCOc84LG0nb0SLG8="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -1789,7 +1841,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "iiBAITHdAVCXNZKbi7RlzOI9NQsLmxJ3+V+HZUmfWSE="
+                    "sha256": "s8ml2TBRf8E0jWkT3ZJ+Dz8qcnwrCOc84LG0nb0SLG8="
                   }
                 },
                 "children": []

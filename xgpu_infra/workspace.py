@@ -153,6 +153,8 @@ def billing(ctx, _):
 
 def specification(data):
     fields = {k: v for k, v in data.items() if k in Environment.model_fields}
+    if "extra_pools" in fields:
+        fields["extra_pools"] = json.loads(fields["extra_pools"])
     if "design" in fields:
         if data.get("repo"):
             raise ValueError("The Designer supports bundled templates only")
@@ -162,6 +164,8 @@ def specification(data):
 
 def preview_design(ctx, inp):
     data = json.loads(inp.proposal)
+    if inp.extra_pools:
+        data["extra_pools"] = inp.extra_pools
     definition = ctx.cloud.definition(ctx.project_id, specification(data))
     template = templates.for_environment(definition, data["template"])
     if not definition.get("design"):

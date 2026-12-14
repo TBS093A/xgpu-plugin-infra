@@ -41,6 +41,9 @@
           },
           {
             "operation": "infra.destroy_machine"
+          },
+          {
+            "operation": "infra.release_worker"
           }
         ],
         "input": {

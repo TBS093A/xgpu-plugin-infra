@@ -129,12 +129,31 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       busy = false;
     }
   }
+  const targets = [
+    ['core', 'Training'],
+    ...['harness', 'artex']
+      .filter((k) => ctx.enabled?.includes('xgpu-' + k))
+      .map((k) => [k, k === 'artex' ? 'Artex' : 'Harness']),
+  ];
+  const destination = (id) => targets.find(([key]) => key === id)?.[1] || id;
+  const workerPools = (d) => [
+    { sku: d.sku, count: d.count, consumer: d.consumer, slot: 0 },
+    ...(d.extra_pools || []),
+  ];
+  const selectedPool = () => draft.extra_pools?.find((p) => 'pool' + p.slot === part) || draft;
+  const poolName = (slot) => (slot ? 'Pool ' + slot : 'Main pool');
   const pools = (d) =>
     d.pools || [
       ...(d.kind === 'kubespray'
         ? [{ role: 'control_plane', count: d.control_plane_count, type: { sku: d.control_plane_sku } }]
         : []),
-      { role: d.kind === 'kubespray' ? 'worker' : 'vps', count: d.count, type: { sku: d.sku } },
+      ...workerPools(d).map((p) => ({
+        role: d.kind === 'kubespray' ? 'worker' : 'vps',
+        slot: p.slot,
+        consumer: p.consumer,
+        count: p.count,
+        type: { sku: p.sku },
+      })),
     ];
 
   function hostTile(h) {
@@ -149,7 +168,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       '">●</span></span><small>' +
       e(h.address || 'No address') +
       ' · ' +
-      e(h.labels['xgpu-sku'] || h.site) +
+      e(
+        (h.labels['xgpu-role'] === 'worker' ? poolName(Number(h.labels['xgpu-pool'] || 0)) + ' · ' : '') +
+          (h.labels['xgpu-sku'] || h.site),
+      ) +
       '</small><span class="row">' +
       tag(
         h.labels['xgpu-role'] === 'control_plane'
@@ -197,10 +219,21 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       nat = net.mode === 'nat',
       lan = aws || net.mode === 'private_lan',
       cluster = d.kind === 'kubespray';
-    const boxes = [];
+    const boxes = [],
+      height = 414 + 124 * (d.extra_pools?.length || 0);
+    let offset = 0;
     function add(id, x, y, icon, title, line, detail, parent) {
       const xy = net.layout[id] || [x, y];
-      boxes.push({ id, x: Math.min(540, xy[0]), y: Math.min(302, xy[1]), icon, title, line, detail, parent });
+      boxes.push({
+        id,
+        x: Math.min(540, xy[0]),
+        y: Math.min(height - 112, xy[1]),
+        icon,
+        title,
+        line,
+        detail,
+        parent,
+      });
     }
     add(
       'network',
@@ -226,19 +259,23 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       const plane = p.role === 'control_plane',
         detail = p.type.gpu_count ? p.type : types?.find((t) => t.sku === p.type.sku);
       add(
-        p.role,
+        p.slot ? 'pool' + p.slot : p.role,
         535,
-        cluster ? (plane ? 53 : 232) : 142,
+        cluster ? (plane ? 53 : 232 + 124 * offset++) : 142,
         plane ? '▥' : '▤',
-        plane ? 'Control plane' : cluster ? 'Workers' : 'VPS fleet',
+        plane
+          ? 'Control plane'
+          : cluster
+            ? poolName(p.slot) + ' · ' + destination(p.consumer || d.consumer)
+            : 'VPS fleet',
         p.count + ' × ' + (p.type.sku || 'Select type'),
         detail?.gpu_count
           ? p.count * detail.gpu_count + ' GPU · ' + (detail.gpu_model || 'Accelerated')
           : p.role === 'control_plane'
             ? 'etcd · Kubernetes API'
-            : d.consumer === 'core'
-              ? 'Training'
-              : d.consumer,
+            : cluster
+              ? 'CPU workers'
+              : destination(d.consumer),
         'subnet',
       );
     }
@@ -259,7 +296,11 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       )
       .join('');
     return (
-      '<div class="boardScroll"><div class="board" id="board"><svg width="760" height="414" aria-hidden="true">' +
+      '<div class="boardScroll"><div class="board" id="board" style="height:' +
+      height +
+      'px"><svg width="760" height="' +
+      height +
+      '" aria-hidden="true">' +
       links +
       '</svg>' +
       boxes
@@ -306,7 +347,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (!drag || !drag.target.hasPointerCapture(ev.pointerId)) return;
     const { target, x, y } = drag,
       left = Math.min(540, Math.max(0, Math.round((ev.clientX - x) / 6) * 6)),
-      top = Math.min(300, Math.max(0, Math.round((ev.clientY - y) / 6) * 6));
+      top = Math.min(el('board').offsetHeight - 112, Math.max(0, Math.round((ev.clientY - y) / 6) * 6));
     target.style.left = left + 'px';
     target.style.top = top + 'px';
     draft.design.layout[target.dataset.block] = [left, top];
@@ -360,7 +401,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           'poolSku',
           plane ? 'Control plane type' : 'Instance type',
           [['', 'Choose type'], ...choices],
-          draft[key],
+          selectedPool()[key],
         ) +
         (plane
           ? pick(
@@ -369,16 +410,31 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               [1, 3, 5].map((x) => [x, x]),
               draft.control_plane_count,
             )
-          : input('poolSize', 'Instances', draft.count, 'type="number" min="1" max="200"'));
+          : input('poolSize', 'Instances', selectedPool().count, 'type="number" min="1" max="200"')) +
+        (!plane && cluster
+          ? pick(
+              'poolTarget',
+              'Destination',
+              targets.some(([k]) => k === selectedPool().consumer)
+                ? targets
+                : [...targets, [selectedPool().consumer, selectedPool().consumer + ' · unavailable']],
+              selectedPool().consumer,
+            )
+          : '');
     }
     return (
       '<section><header><h3>' +
-      e(part.replace('_', ' ')) +
+      e(part.startsWith('pool') || part === 'worker' ? poolName(selectedPool().slot) : part.replace('_', ' ')) +
       '</h3>' +
       tag(draft.provider + ' · ' + draft.location) +
       '</header><div class="grid">' +
       fields +
       '</div>' +
+      (part.startsWith('pool')
+        ? '<footer><small>Removing a deployed pool requires a reviewed plan. Drain nodes first.</small>' +
+          btn('deletePool', 'Remove pool', 'danger') +
+          '</footer>'
+        : '') +
       designNote(n) +
       '</section>'
     );
@@ -400,8 +456,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (el('routing')) n.mode = el('routing').value;
     if (el('poolSku')) {
       const plane = part === 'control_plane';
-      draft[plane ? 'control_plane_sku' : 'sku'] = el('poolSku').value;
-      draft[plane ? 'control_plane_count' : 'count'] = Number(el('poolSize').value);
+      selectedPool()[plane ? 'control_plane_sku' : 'sku'] = el('poolSku').value;
+      selectedPool()[plane ? 'control_plane_count' : 'count'] = Number(el('poolSize').value);
+      if (el('poolTarget')) selectedPool().consumer = el('poolTarget').value;
     }
   }
   function designPage() {
@@ -409,6 +466,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     header(draft.name + ' · Designer', btn('back', 'Overview'));
     show(
       '<section><header><div><h3>Network & compute</h3><small>Select a component to edit it. Drag to arrange the diagram.</small></div><div class="row">' +
+        (draft.kind === 'kubespray' && workerPools(draft).length < 6
+          ? btn('addPool', '+ Worker pool', 'primary')
+          : '') +
         btn('resetLayout', 'Auto layout') +
         btn('designCode', 'Preview HCL') +
         '</div></header>' +
@@ -424,7 +484,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
   }
   document.addEventListener('change', (ev) => {
     if (!el('board') || step !== 1.5) return;
-    if (['routing', 'poolSku', 'poolSize', 'cidr', 'subnet', 'edge', 'ssh'].includes(ev.target.id)) {
+    if (['routing', 'poolSku', 'poolSize', 'poolTarget', 'cidr', 'subnet', 'edge', 'ssh'].includes(ev.target.id)) {
       readInspector();
       if (ev.target.id === 'routing') {
         part = 'network';
@@ -452,12 +512,28 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       'control_plane_count',
     ])
       fields[k] = d[k] ?? (k === 'control_plane_sku' ? '' : 0);
+    if (d.extra_pools?.length) fields.extra_pools = JSON.stringify(d.extra_pools);
     if (d.design) fields.design = JSON.stringify(d.design);
     return fields;
   }
   async function generated() {
-    const proposal = JSON.stringify({ ...specFields(draft), environment: draft.name, template: source.id });
-    previewFile = (await read('preview_design', { proposal })).hcl;
+    const { extra_pools, ...base } = specFields(draft);
+    if (draft.kind === 'kubespray') {
+      const all = workerPools(draft);
+      if (
+        all.some(
+          (p) =>
+            !Number.isInteger(p.count) || p.count < 1 || !types.some((t) => t.enabled !== false && t.sku === p.sku),
+        )
+      )
+        throw Error('Choose an available instance type and a positive count for every pool.');
+      if (all.reduce((sum, p) => sum + p.count, draft.control_plane_count) > 200)
+        throw Error('The cluster can contain at most 200 nodes.');
+      if (all.some((p) => !targets.some(([id]) => id === p.consumer)))
+        throw Error('A worker destination is unavailable in this project.');
+    }
+    const proposal = JSON.stringify({ ...base, environment: draft.name, template: source.id });
+    previewFile = (await read('preview_design', { proposal, ...(extra_pools ? { extra_pools } : {}) })).hcl;
   }
   function codePreview() {
     return (
@@ -656,7 +732,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     sources = (await read('sources')).items;
     const chosen = edit ? current().d : null;
     draft = chosen
-      ? { ...chosen, pools: undefined }
+      ? { ...structuredClone(chosen), pools: undefined }
       : {
           name: '',
           count: 1,
@@ -760,12 +836,6 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
             accounts.map((x) => [x.profile, x.profile + ' · ' + x.location]),
             draft.profile,
           );
-        const targets = [
-          ['core', 'Training'],
-          ...['harness', 'artex']
-            .filter((k) => ctx.enabled.includes('xgpu-' + k))
-            .map((k) => [k, k === 'artex' ? 'Artex' : 'Harness']),
-        ];
         html +=
           pick('consumer', 'Destination', targets, draft.consumer) +
           (source.repo
@@ -854,6 +924,23 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         e(money(cost, cur)) +
         ' / month · compute only</b></header>' +
         diagram(draft, source) +
+        (draft.kind === 'kubespray' && !source.repo
+          ? table(
+              ['Pool', 'Destination', 'Instances', 'GPUs', 'Monthly compute'],
+              pools(draft).map((pool, i) => {
+                const [count, item] = costs[i],
+                  plane = pool.role === 'control_plane';
+                const values = [
+                  plane ? 'Control plane' : poolName(pool.slot),
+                  plane ? 'Kubernetes' : destination(pool.consumer || draft.consumer),
+                  count + ' × ' + item.sku,
+                  count * (item.gpu_count || 0),
+                  money(item.monthly_net == null ? null : count * Number(item.monthly_net), item.currency),
+                ];
+                return '<tr>' + values.map((v) => '<td>' + e(v) + '</td>').join('') + '</tr>';
+              }),
+            )
+          : '') +
         (draft.design ? designNote(draft.design) + codePreview() : '') +
         '<p>' +
         e(source.name || source.repo) +
@@ -1266,6 +1353,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               ? btn('nodeRun', 'Cordon', '', 'cordon') +
                 btn('nodeRun', 'Resume scheduling', '', 'uncordon') +
                 btn('drain', 'Drain worker', 'danger') +
+                (h.consumer !== 'unassigned' ? btn('release', 'Release assignment', 'danger') : '') +
                 (h.core_server_id && h.consumer === 'core' && h.management_mode === 'managed'
                   ? btn('stopAgent', 'Stop agent', 'danger')
                   : '')
@@ -1276,7 +1364,11 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
   }
   function scalePreview() {
     const n = Number(el('workerCount').value),
-      workers = scopedHosts().filter((h) => h.labels['xgpu-role'] === 'worker');
+      workers = scopedHosts().filter(
+        (h) =>
+          h.labels['xgpu-role'] === 'worker' &&
+          Number(h.labels['xgpu-pool'] || 0) === Number(el('scalePool').value),
+      );
     const removed = workers.filter((h) => Number(h.name.split('-').pop()) >= n);
     el('scaleNote').textContent = !el('workerCount').checkValidity()
       ? 'Choose a whole number within the limit.'
@@ -1300,6 +1392,23 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     part: (id) => {
       readInspector();
       part = id;
+      designPage();
+    },
+    addPool: () => {
+      readInspector();
+      const slot = [1, 2, 3, 4, 5].find((i) => !draft.extra_pools?.some((p) => p.slot === i));
+      if (!slot) return;
+      (draft.extra_pools ??= []).push({ slot, sku: draft.sku, count: 1, consumer: 'core' });
+      draft.extra_pools.sort((a, b) => a.slot - b.slot);
+      part = 'pool' + slot;
+      draft.design.layout = {};
+      designPage();
+      el('poolSku').scrollIntoView({ block: 'nearest' });
+    },
+    deletePool: () => {
+      draft.extra_pools = draft.extra_pools.filter((p) => 'pool' + p.slot !== part);
+      draft.design.layout = {};
+      part = 'worker';
       designPage();
     },
     resetLayout: () => {
@@ -1335,6 +1444,21 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       if (!scopedHosts().includes(chosenHost)) throw Error('Select the node again.');
       return launch(action, { node_uid: chosenHost.external_uid });
     },
+    release: () =>
+      panel(
+        'Release ' + chosenHost.name,
+        '<p>Stop all workloads and agents before releasing this worker. Change its destination in Designer before reconciling the cluster.</p>' +
+          btn('releaseConfirmed', 'Workloads stopped · release', 'danger'),
+      ),
+    releaseConfirmed: async () => {
+      if (!scopedHosts().includes(chosenHost)) throw Error('Refresh the worker.');
+      await write('release_worker', {
+        external_uid: chosenHost.external_uid,
+        resource_version: chosenHost.resource_version,
+        drained: true,
+      });
+      await load();
+    },
     stopAgent: () =>
       panel(
         'Stop agent on ' + chosenHost.name,
@@ -1347,17 +1471,20 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         '<p>This cordons the worker and evicts eligible pods. DaemonSets stay running. Disruption budgets and local data can block this action.</p>' +
           btn('nodeRun', 'Cordon & drain', 'danger', 'drain'),
       ),
-    scale: () => {
+    scale: (v = 0) => {
       const d = current().d,
-        max = 200 - d.control_plane_count;
+        all = workerPools(d),
+        pool = all.find((p) => p.slot === Number(v)) || all[0];
+      const max = 200 - all.reduce((n, p) => (p.slot === pool.slot ? n : n + p.count), d.control_plane_count);
       panel(
         'Scale worker pool',
-        input(
-          'workerCount',
-          'Workers · ' + d.sku,
-          d.count,
-          'type="number" required min="1" step="1" max="' + max + '"',
+        pick(
+          'scalePool',
+          'Pool',
+          all.map((p) => [p.slot, poolName(p.slot) + ' · ' + p.sku + ' · ' + destination(p.consumer)]),
+          pool.slot,
         ) +
+          input('workerCount', 'Workers', pool.count, 'type="number" required min="1" step="1" max="' + max + '"') +
           '<p id="scaleNote"></p>' +
           btn('resize', 'Generate Terraform plan', 'primary'),
       );
@@ -1368,7 +1495,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       const { d, p } = current(),
         last = p.output.runs.find((r) => r.environment === d.name);
       if (!last?.template) throw Error('Choose a deployed template cluster.');
-      draft = { ...d, count: Number(el('workerCount').value) };
+      draft = structuredClone(d);
+      const slot = Number(el('scalePool').value);
+      (slot ? draft.extra_pools.find((p) => p.slot === slot) : draft).count = Number(el('workerCount').value);
       source = { id: last.template, stack: last.stack };
       await launch('plan');
     },
@@ -1422,6 +1551,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       source = templates[v];
       Object.assign(draft, {
         design: undefined,
+        extra_pools: [],
         kind: source.kind,
         profile: '',
         sku: '',
@@ -1437,6 +1567,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       source = sources[v];
       Object.assign(draft, {
         design: undefined,
+        extra_pools: [],
         name: source.environment,
         kind: 'vps',
         profile: '',
@@ -1509,9 +1640,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         draft.kind === 'kubespray'
           ? 'Kubespray ' +
             config.kubespray_version +
-            (draft.consumer === 'core' && !source.repo && types.find((x) => x.sku === draft.sku)?.gpu_count
+            (!source.repo &&
+            workerPools(draft).some((p) => p.consumer === 'core' && types.find((x) => x.sku === p.sku)?.gpu_count)
               ? config.tower && config.worker_image_ready
-                ? ' · One agent per GPU worker.'
+                ? ' · One Tower agent per training GPU worker.'
                 : ' · Plan only. Check Tower and GPU image settings.'
               : '.')
           : draft.consumer === 'core' && !source.repo
@@ -1566,6 +1698,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       selected = Number(ev.target.value);
       overview();
     }
+    if (k === 'scalePool') actions.scale(ev.target.value);
     if (k === 'order') listTypes();
     if (['basis', 'provider', 'period', 'by'].includes(k)) totals();
   });

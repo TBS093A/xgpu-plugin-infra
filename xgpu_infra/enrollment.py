@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from psycopg.rows import dict_row
 
+from xgpu_infra import provisioned
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
     TargetKind,
@@ -80,18 +81,15 @@ def save(ctx, inp):
     return {"tower": tower, "collector": collector}
 
 
-def worker_gpus(definition):
-    return next((int(p["type"].get("gpu_count") or 0) for p in definition.get("pools", [])
-                 if p["role"] == "worker"), 0)
-
-
 def workload_image():
     image = os.environ.get("XGPU_K8S_WORKLOAD_IMAGE", "")
     return image if re.fullmatch(r"[a-z0-9][a-z0-9._:/-]+@sha256:[0-9a-f]{64}", image) else ""
 
 
 def required(definition):
-    return definition.get("consumer") == "core" and (definition.get("kind") == "vps" or worker_gpus(definition) > 0)
+    if definition.get("kind") == "vps":
+        return definition.get("consumer") == "core"
+    return any(provisioned.enroll_agent(definition, p) for p in definition.get("pools", []))
 
 
 def require_route(policy):
@@ -113,7 +111,7 @@ def deliver(svc, cipher, row):
     pid = row["project_id"]
     result = {}
     for host in json.loads(row["hosts"]):
-        if host["role"] == "control_plane":
+        if not host.get("enroll"):
             continue
         uid = host["external_uid"]
         with svc.store.machine_lock(uid):
@@ -184,6 +182,8 @@ def deliver(svc, cipher, row):
 
 def acknowledge(db, row):
     for host in json.loads(row["hosts"]):
+        if not host.get("enroll"):
+            continue
         db.execute(
             "UPDATE agent_delivery SET pending=NULL WHERE project_id=%s AND uid=%s",
             (row["project_id"], host["external_uid"]),

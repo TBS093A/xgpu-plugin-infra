@@ -12,9 +12,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from xgpu_infra.capacity import inspect_account
 from xgpu_infra.catalog import Profile, ServerType, fetch_types, profiles
 from xgpu_infra.comparison import Comparison
-from xgpu_infra.designer import Design
+from xgpu_infra.designer import Design, check_worker_subnet
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.vault import Vault
+
+
+class WorkerPool(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    slot: int = Field(ge=1, le=5)
+    sku: str = Field(min_length=1, max_length=80)
+    count: int = Field(ge=1, le=199)
+    consumer: Literal["core", "harness", "artex"] = "core"
 
 
 class Environment(BaseModel):
@@ -29,6 +37,7 @@ class Environment(BaseModel):
     control_plane_sku: str = ""
     control_plane_count: int = 0
     design: Design | None = None
+    extra_pools: list[WorkerPool] = Field(default_factory=list, max_length=5)
     revision: int = Field(default=0, ge=0)
 
 
@@ -365,10 +374,20 @@ class ProjectCloud:
                 pool("control_plane", spec.control_plane_sku, spec.control_plane_count),
                 pool("worker", spec.sku, spec.count),
             ]
+        if spec.extra_pools:
+            if spec.kind != "kubespray" or not spec.design:
+                raise ValueError("Additional pools require a Designer cluster")
+            if len({p.slot for p in spec.extra_pools}) != len(spec.extra_pools):
+                raise ValueError("Worker pool numbers must be unique")
+            for item in sorted(spec.extra_pools, key=lambda p: p.slot):
+                pools.append({**pool("worker", item.sku, item.count), "slot": item.slot, "consumer": item.consumer})
         if spec.design:
-            spec.design.check(meta["provider"], spec.kind, spec.count, spec.control_plane_count)
+            spec.design.check(meta["provider"], spec.kind, spec.count + sum(p.count for p in spec.extra_pools),
+                              spec.control_plane_count)
+            if meta["provider"] == "hetzner" and spec.extra_pools:
+                check_worker_subnet(spec.design, spec.extra_pools)
         definition = {
-            **spec.model_dump(exclude_none=True),
+            **spec.model_dump(exclude_none=True, exclude=set() if spec.extra_pools else {"extra_pools"}),
             "provider": meta["provider"],
             "location": meta["location"],
             "catalog_at": meta["refreshed_at"],

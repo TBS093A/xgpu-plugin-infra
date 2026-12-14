@@ -335,3 +335,23 @@ estimate. A NAT gateway provides no inbound route to a local Tower.
 Hetzner adds an optional private LAN to public VPS hosts. Kubernetes requires the LAN.
 Public templates retain the existing default public SSH and Kubernetes API rules when the
 source CIDR is empty. Set the source explicitly to restrict them.
+
+### Mixed Kubernetes worker pools
+
+Designer supports one main pool and up to five additional pools within the 200-node
+inventory limit. Each pool selects a catalog SKU, quantity and destination. The project
+workspace offers Training plus enabled Harness and Artex integrations. Overview can scale
+a single pool and review lists monthly compute estimates per pool. Plan and approve as usual.
+
+The main pool keeps the existing worker[count] addresses. Extra nodes use extra_worker
+with stable slot/index keys. Hetzner reserves 200 addresses per slot starting at offset
+256 + slot * 200. If needed, enlarge the subnet before deployment. For reductions, remove
+only drained workers in the plan. Avoid mixing a reduction with other pool additions or
+SKU changes. The runner refuses replacements during a resize.
+
+Kubernetes nodes expose xgpu.io/pool (pool-0 through pool-5), xgpu.io/consumer (core,
+harness or artex) and xgpu.io/accelerator (nvidia or cpu). Use the consumer selector in
+the corresponding workload plugin. These labels support scheduling and do not enforce
+tenant isolation. Only Core GPU workers get Tower agent DaemonSets. Harness and Artex own
+their runtimes. Stop workloads and agents before using Release assignment on the selected
+worker. Release every assigned worker in a pool before changing its destination.

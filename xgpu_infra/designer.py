@@ -7,7 +7,19 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Coord = Annotated[int, Field(ge=0, le=1000)]
-Node = Literal["network", "edge", "subnet", "control_plane", "worker", "vps"]
+Node = Literal[
+    "network",
+    "edge",
+    "subnet",
+    "control_plane",
+    "worker",
+    "vps",
+    "pool1",
+    "pool2",
+    "pool3",
+    "pool4",
+    "pool5",
+]
 PRIVATE = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
@@ -68,12 +80,27 @@ class Design(BaseModel):
                 )
 
 
+def check_worker_subnet(design, pools):
+    # Keep IPs stable when a lower-numbered pool is scaled or removed.
+    if (
+        max(256 + item.slot * 200 + item.count for item in pools)
+        >= IPv4Network(design.subnet).num_addresses
+    ):
+        raise ValueError("Choose a larger Hetzner subnet for these worker pools")
+
+
 def render(definition):
     """The preview and the runner share the exact same Terraform variable file."""
     design = Design.model_validate(definition["design"])
     env = {k: definition[k] for k in ("name", "project_id", "location", "image")}
     env["pools"] = [
-        {"role": p["role"], "count": p["count"], "type": {"sku": p["type"]["sku"]}}
+        {
+            "role": p["role"],
+            "count": p["count"],
+            "type": {"sku": p["type"]["sku"]},
+            "slot": p.get("slot", 0),
+            "consumer": p.get("consumer", definition.get("consumer", "core")),
+        }
         for p in definition["pools"]
     ]
     env["design"] = design.model_dump(exclude={"layout", "ssh"})

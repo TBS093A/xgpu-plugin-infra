@@ -124,6 +124,22 @@ class ModeChangeInput(MachineRefInput):
     management_mode: ManagementMode
 
 
+class ReleaseWorkerInput(MachineRefInput):
+    resource_version: int = Field(ge=1)
+    drained: bool
+
+
+def _release_worker(ctx, inp):
+    machine = ctx.svc.store.get_machine(inp.external_uid)
+    if (not inp.drained or not machine or machine.owner_project_id != ctx.project_id
+            or machine.labels.get("xgpu-role") != "worker" or not machine.labels.get("xgpu-environment")):
+        raise ValueError("Confirm that the selected project worker is drained")
+    if machine.consumer == Consumer.FREE:
+        return {"machine": machine.to_dict()}
+    return {"machine": ctx.svc.allocate(inp.external_uid, Consumer.FREE, revision=inp.resource_version,
+                                        project_id=ctx.project_id, drained=True)}
+
+
 class AllocateInput(MachineRefInput):
     consumer: Consumer
     resource_version: int = Field(ge=1)
@@ -308,6 +324,7 @@ class StatementInput(_Input):
 
 class ProposalInput(_Input):
     proposal: str = Field(min_length=2, max_length=8192)
+    extra_pools: str = Field(default="", max_length=1024)
 
 
 class ImageInput(_Input):
@@ -376,6 +393,7 @@ OPERATIONS: dict[str, Handler] = {
     "infra.list_sites": Handler(NoInput, _sites, ("list_sites",)),
     "infra.register_site": Handler(RegisterSiteInput, _register_site, ("register_site",), Policy.GLOBAL),
     "infra.import_host": Handler(ImportHostInput, _import_host, ("record_machine",)),
+    "infra.release_worker": Handler(ReleaseWorkerInput, _release_worker, (), Policy.SIGNED_PROJECT),
     "infra.allocate_machine": Handler(AllocateInput, _allocate, ("allocate_machine",)),
     "infra.sync_inventory": Handler(SiteInput, _sync_site, ("sync_site",)),
     "infra.destroy_machine": Handler(MachineRefInput, _destroy, ("retire_in_core", "forget_machine")),

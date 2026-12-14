@@ -119,6 +119,8 @@ def template_policy(store, db, row, definition):
             raise ValueError("Maintenance requires a Kubespray cluster")
         policy.update(cluster_ops.policy(store, row, release))
         return policy
+    if "kubespray" in template.stages and row.get("intent") in ("plan", "configure"):
+        provisioned.check_allocations(store, definition)
     if enrollment.required(definition) and row.get("intent") not in ("destroy", "drift"):
         if "kubespray" in template.stages:
             policy["workload_image"] = enrollment.workload_image()
@@ -433,13 +435,7 @@ def outputs(svc, data):
         try:
             built = provisioned.Outputs.model_validate(data)
             # A pending resize already changed desired capacity. Maintenance targets the current stack.
-            expected = definition
-            if row["intent"] in cluster_ops.NODE_ACTIONS:
-                active = sum(h.role == "worker" for h in built.inventory)
-                expected = {**definition, "pools": [
-                    {**p, "count": active} if p["role"] == "worker" else p for p in definition["pools"]
-                ]}
-            built.check(expected, destroyed=destroyed)
+            built.check(definition, destroyed=destroyed, maintenance=row["intent"] in cluster_ops.NODE_ACTIONS)
             if row["intent"] in MAINTENANCE:
                 return cluster_ops.operation(definition, built, pinned)
             if cluster and built.inventory:
@@ -449,10 +445,12 @@ def outputs(svc, data):
             # answered, not raised: the note must commit; the runner then finishes the run as failed
             note(db, row["id"], "OUTPUTS", [f"refused: {exc}"])
             return {"refused": "The stack's outputs were refused, see the run log"}
+        pools = provisioned.pool_index(definition)
         note(db, row["id"], "OUTPUTS", report or ["no hosts"])
         db.execute(
             "UPDATE tf_runs SET hosts=%s WHERE id=%s",
-            (json.dumps([h.model_dump() for h in built.inventory]), row["id"]),
+            (json.dumps([dict(h.model_dump(), enroll=provisioned.enroll_agent(definition, pools[h.role, h.slot]))
+                         for h in built.inventory]), row["id"]),
         )
         if destroyed or not built.inventory:
             return {"stages": []}
@@ -461,8 +459,6 @@ def outputs(svc, data):
         return {
             "agent": pinned.get("agent"),
             "workload_image": pinned.get("workload_image"),
-            "worker_gpus": enrollment.worker_gpus(definition),
-            "gpu_expected": any(p["type"].get("gpu_count") for p in definition["pools"]),
             "stages": pinned["stages"],
             "ssh_user": pinned["ssh_user"],
             "kubespray": pinned.get("kubespray"),
@@ -504,14 +500,16 @@ def finish(store, backend, data, svc=None):
                     raise HTTPException(409, "Agent registration not confirmed")
                 enrollment.acknowledge(db, row)
                 note(db, row["id"], "AGENT", ["All compute agents registered with Tower"])
-            elif svc is not None and row["hosts"]:
+            if svc is not None and row["hosts"]:
                 try:
-                    count = svc.publish_configured(row["project_id"], row["environment"], json.loads(row["hosts"]))
+                    other = [h for h in json.loads(row["hosts"]) if not h.get("enroll") and h["role"] != "control_plane"]
+                    count = svc.publish_configured(row["project_id"], row["environment"], other)
                 except (RuntimeError, ValueError, PermissionError, KeyError):
                     note(db, row["id"], "SYNC", ["Core sync failed. Check project access and retry synchronization."])
                     transition(db, row, "CONFIGURE_FAILED", "SYNC_FAILED")
                     return {}
-                note(db, row["id"], "SYNC", [f"Published {count} compute nodes to Core"])
+                if count:
+                    note(db, row["id"], "SYNC", [f"Published {count} compute nodes to Core"])
             transition(db, row, "CONFIGURED", "CONFIGURED")
             return {}
         if status == "APPLYING":

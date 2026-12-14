@@ -21,6 +21,17 @@ output "inventory" {
         sku             = i.instance_type
       }
     ],
+    [
+      for k, i in aws_instance.extra_worker : {
+        name            = i.tags["Name"]
+        external_uid    = "aws-${i.id}"
+        address         = coalesce(i.public_ip, i.private_ip)
+        private_address = i.private_ip
+        role            = "worker"
+        slot            = local.extra_workers[k].slot
+        sku             = i.instance_type
+      }
+    ],
   )
 }
 

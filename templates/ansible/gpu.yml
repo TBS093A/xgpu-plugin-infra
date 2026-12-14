@@ -1,5 +1,5 @@
 - name: Prepare the NVIDIA runtime for containerd
-  hosts: kube_node
+  hosts: xgpu_gpu
   become: true
   serial: 1
   tasks:
@@ -29,12 +29,13 @@
         mode: '0755'
 
     - name: Stage the immutable agent binary for a read-only pod mount
+      when: xgpu_training | bool
       ansible.builtin.copy:
         src: "/usr/local/share/xgpu/agent-{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}"
         dest: "/etc/xgpu-agent/agent-{{ xgpu_agent_revision }}"
         mode: '0755'
 
-- name: Expose GPUs only on the training workers
+- name: Label pools and expose GPUs on accelerator workers
   hosts: kube_control_plane[0]
   become: true
   gather_facts: false
@@ -42,10 +43,17 @@
     KUBECONFIG: /etc/kubernetes/admin.conf
   tasks:
     - name: Label the selected workers
-      ansible.builtin.command: kubectl label node {{ item }} xgpu.io/training=gpu --overwrite
+      ansible.builtin.command: >-
+        kubectl label node {{ item }} xgpu.io/pool=pool-{{ hostvars[item].xgpu_pool | int }}
+        xgpu.io/consumer={{ hostvars[item].xgpu_consumer }}
+        xgpu.io/accelerator={{ 'nvidia' if hostvars[item].xgpu_worker_gpus | int > 0 else 'cpu' }}
+        xgpu.io/training={{ 'gpu' if hostvars[item].xgpu_training | bool else 'off' }} --overwrite
       loop: "{{ groups['kube_node'] }}"
       register: label
       changed_when: "'not labeled' not in label.stdout"
+
+    - ansible.builtin.meta: end_play
+      when: not groups.get('xgpu_gpu', [])
 
     - name: Install a dedicated RuntimeClass and NVIDIA device plugin
       ansible.builtin.command:
@@ -76,7 +84,7 @@
               spec:
                 automountServiceAccountToken: false
                 runtimeClassName: xgpu-nvidia
-                nodeSelector: {xgpu.io/training: gpu}
+                nodeSelector: {xgpu.io/accelerator: nvidia}
                 containers:
                   - name: device-plugin
                     image: nvcr.io/nvidia/k8s-device-plugin:v0.17.1
@@ -96,8 +104,8 @@
     - name: Verify the promised number of GPUs before importing any worker
       ansible.builtin.command: kubectl get node {{ item }} -o json
       register: node
-      until: ((node.stdout | from_json).status.allocatable['nvidia.com/gpu'] | default(0) | int) == (xgpu_worker_gpus | int)
+      until: ((node.stdout | from_json).status.allocatable['nvidia.com/gpu'] | default(0) | int) == (hostvars[item].xgpu_worker_gpus | int)
       retries: 36
       delay: 5
       changed_when: false
-      loop: "{{ groups['kube_node'] }}"
+      loop: "{{ groups['xgpu_gpu'] }}"

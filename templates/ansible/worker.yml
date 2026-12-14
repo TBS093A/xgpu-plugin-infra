@@ -57,7 +57,7 @@
                   - {name: XGPU_ADDRESS, value: "{{ node.ip }}"}
                 resources:
                   limits:
-                    nvidia.com/gpu: {{ xgpu_worker_gpus | int }}
+                    nvidia.com/gpu: {{ node.xgpu_worker_gpus | int }}
                 securityContext:
                   allowPrivilegeEscalation: false
                   capabilities: {drop: ["ALL"]}

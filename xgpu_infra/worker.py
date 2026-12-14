@@ -47,7 +47,7 @@ def removed_workers(doc):
     for item in doc.get("resource_changes", []):
         if item.get("type") not in prefixes or "delete" not in item["change"]["actions"]:
             continue
-        if item["name"] != "worker" or item["change"]["actions"] != ["delete"]:
+        if item["name"] not in ("worker", "extra_worker") or item["change"]["actions"] != ["delete"]:
             raise ValueError("A cluster resize cannot replace nodes or delete the control plane")
         removed.append(prefixes[item["type"]] + "-" + str(item["change"]["before"]["id"]))
     return removed
@@ -63,7 +63,7 @@ def preview(doc):
                     ("drift " if group == "resource_drift" else "")
                     + "/".join(actions)
                     + " "
-                    + (item["address"] if item.get("name") == "worker" else item["address"].split("[")[0])
+                    + (item["address"] if item.get("name") in ("worker", "extra_worker") else item["address"].split("[")[0])
                 )
     for name, item in doc.get("output_changes", {}).items():
         if item["actions"] != ["no-op"]:
@@ -283,11 +283,7 @@ class Job:
         variables = plan["inventory"]["all"]["vars"]
         if plan.get("agent"):
             variables.update(xgpu_tower=plan["agent"]["tower"], xgpu_workload_image=plan.get("workload_image"),
-                             xgpu_worker_gpus=plan.get("worker_gpus", 0),
                              xgpu_agent_revision=(TEMPLATES / "agent.commit").read_text().strip())
-            for host in plan["inventory"]["all"]["hosts"].values():
-                if host["xgpu_role"] != "control_plane":
-                    host.update(xgpu_training=True, xgpu_gpu_expected=plan["gpu_expected"])
         inventory.write_text(json.dumps(plan["inventory"]))
         ansible = {
             "ANSIBLE_PRIVATE_KEY_FILE": str(key),
@@ -361,9 +357,8 @@ class Job:
         if "kubespray" in plan["stages"]:
             self.kubespray(plan["kubespray"], inventory, ansible)
             self.cwd = ROOT
-            if plan.get("workload_image"):
-                self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "gpu.yml"),
-                            extra=ansible, timeout=TIMEOUTS["ansible"])
+            self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "gpu.yml"),
+                        extra=ansible, timeout=TIMEOUTS["ansible"])
 
         if plan.get("agent"):
             self.phase("AGENT")
@@ -376,7 +371,7 @@ class Job:
         nodes = rpc("enroll", self.lease())
         hosts = plan["inventory"]["all"]["hosts"]
         cluster = bool(plan.get("workload_image"))
-        expected = {name for name, host in hosts.items() if host["xgpu_role"] == ("worker" if cluster else "vps")}
+        expected = {name for name, host in hosts.items() if host.get("xgpu_training")}
         if not nodes or set(nodes) != expected:
             raise ValueError("Unexpected enrollment response")
         tokens = [node["token"] for node in nodes.values() if node["token"]]
