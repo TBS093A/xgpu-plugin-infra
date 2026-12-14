@@ -1,0 +1,176 @@
+{
+  "id": "cloud",
+  "label": "Cloud catalog",
+  "icon": "fa-cloud",
+  "lead": "Compare saved offers by currency. Available means confirmed at last refresh. Listed and Unknown do not guarantee capacity. RAM filters use GiB.",
+  "layout": [
+    {
+      "type": "stack",
+      "props": {
+        "operation": "infra.cloud_ui",
+        "operations": [
+          "infra.list_profiles"
+        ],
+        "actions": [
+          {
+            "operation": "infra.refresh_catalog"
+          },
+          {
+            "operation": "infra.disconnect_profile"
+          }
+        ],
+        "frame": {
+          "version": 2,
+          "height": 348,
+          "title": "Project cloud connections"
+        }
+      },
+      "children": [
+        {
+          "type": "operation_table",
+          "props": {
+            "title": "Project cloud connections",
+            "operation": "infra.list_profiles",
+            "input": {
+              "project_id": "{{project_id}}"
+            },
+            "items": "items",
+            "row_key": "profile",
+            "columns": [
+              {
+                "key": "profile"
+              },
+              {
+                "key": "provider",
+                "format": "badge"
+              },
+              {
+                "key": "location"
+              },
+              {
+                "key": "status"
+              },
+              {
+                "key": "type_count",
+                "label": "Types"
+              },
+              {
+                "key": "refreshed_at",
+                "label": "Last refresh",
+                "format": "ago"
+              }
+            ],
+            "empty": "No connections yet. Add a profile in Cloud settings.",
+            "row_actions": [
+              {
+                "operation": "infra.refresh_catalog",
+                "label": "Connect / refresh",
+                "input": {
+                  "profile": "{{row.profile}}"
+                }
+              },
+              {
+                "operation": "infra.disconnect_profile",
+                "label": "Clear catalog",
+                "input": {
+                  "profile": "{{row.profile}}"
+                }
+              }
+            ],
+            "actions": []
+          }
+        }
+      ]
+    },
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Project offers",
+        "operation": "infra.compare_offers",
+        "filters": true,
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "key",
+        "columns": [
+          {
+            "key": "profile",
+            "label": "Profile"
+          },
+          {
+            "key": "provider",
+            "label": "Cloud"
+          },
+          {
+            "key": "location",
+            "label": "Region"
+          },
+          {
+            "key": "name",
+            "label": "Type"
+          },
+          {
+            "key": "vcpus",
+            "label": "vCPU"
+          },
+          {
+            "key": "ram_mib",
+            "label": "RAM MiB"
+          },
+          {
+            "key": "gpu_count",
+            "label": "GPU"
+          },
+          {
+            "key": "gpu_model",
+            "label": "Model"
+          },
+          {
+            "key": "availability",
+            "label": "Availability"
+          },
+          {
+            "key": "currency",
+            "label": "Currency"
+          },
+          {
+            "key": "hourly_net",
+            "label": "Hourly"
+          },
+          {
+            "key": "monthly_net",
+            "label": "Monthly"
+          },
+          {
+            "key": "refreshed_at",
+            "label": "Checked"
+          },
+          {
+            "key": "freshness",
+            "label": "Data",
+            "format": "badge"
+          },
+          {
+            "key": "rate_as_of",
+            "label": "Rate checked"
+          }
+        ],
+        "empty": "Refresh the catalog or relax the filters.",
+        "actions": [],
+        "row_actions": [
+          {
+            "operation": "infra.save_environment",
+            "label": "Define environment",
+            "form": true,
+            "input": {
+              "profile": "{{row.profile}}",
+              "sku": "{{row.sku}}"
+            }
+          }
+        ],
+        "refresh_seconds": 300
+      }
+    }
+  ]
+}

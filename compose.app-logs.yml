@@ -1,0 +1,29 @@
+# Apply together with compose.observability.yml after the gateway is ready.
+x-forward: &forward
+  driver: fluentd
+  options:
+    fluentd-address: "127.0.0.1:${XGPU_FORWARD_PORT:-24224}"
+    fluentd-async: "true"
+    fluentd-retry-wait: "1s"
+    fluentd-buffer-limit: "4096"
+    mode: non-blocking
+    max-buffer-size: 4m
+    cache-max-size: 10m
+    cache-max-file: "2"
+    tag: "{{.Name}}"
+
+services:
+  backend:
+    networks: [default, scrape]
+    logging: *forward
+  frontend:
+    logging: *forward
+  xgpu-plugin-infra:
+    networks: [default, signals, scrape]
+    logging: *forward
+    environment:
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-gateway:4318/v1/traces
+  xgpu-plugin-harness:
+    logging: *forward
+  xgpu-plugin-artex:
+    logging: *forward

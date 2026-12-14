@@ -1,0 +1,32 @@
+{
+  "id": "tooling",
+  "label": "Collectors & scans",
+  "icon": "fa-toolbox",
+  "lead": "Render a telemetry collector profile for a host, or scan source code in quarantine before it runs.",
+  "layout": [
+    {
+      "type": "grid",
+      "props": {
+        "columns": 2
+      },
+      "children": [
+        {
+          "type": "operation_form",
+          "props": {
+            "operation": "infra.render_collector_profile",
+            "title": "Collector profile",
+            "submit_label": "RENDER"
+          }
+        },
+        {
+          "type": "operation_form",
+          "props": {
+            "operation": "infra.scan_source",
+            "title": "Quarantine scan",
+            "submit_label": "SCAN"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -96,6 +96,9 @@ jobs:
           {
             echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin \
               && docker build -t "$image:$VERSION" -t "$image:sha-${SHA:0:7}" -t "$image:latest" . \
+              && docker build -f Dockerfile.runner -t "$image:runner-$VERSION" -t "$image:runner-sha-${SHA:0:7}" . \
+              && docker push "$image:runner-$VERSION" \
+              && docker push "$image:runner-sha-${SHA:0:7}" \
               && docker push "$image:$VERSION" \
               && docker push "$image:sha-${SHA:0:7}" \
               && docker push "$image:latest"

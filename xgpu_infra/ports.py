@@ -19,6 +19,7 @@ __all__ = [
     "CoreInventoryPort",
     "CoreRetireResult",
     "CoreSyncUnavailableError",
+    "CoreUnavailable",
     "DisabledCoreInventoryAdapter",
     "FakeCoreInventoryAdapter",
     "HttpCoreInventoryAdapter",
@@ -33,6 +34,7 @@ class CoreImportResult:
     server_id: int
     management_mode: str
     agent_token_issued: bool = False
+    lifecycle: str | None = None  # Core's lifecycle_state of the server after the import
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,9 @@ class CoreRetireResult:
 
 class CoreSyncUnavailableError(RuntimeError):
     """Raised when inventory would be synced to Core but no Core API is configured."""
+
+
+CoreUnavailable = CoreSyncUnavailableError  # the name the cloud-catalog modules use
 
 
 class CoreApiError(RuntimeError):
@@ -116,6 +121,7 @@ class HttpCoreInventoryAdapter:
             server_id=int(body["server"]["id"]),
             management_mode=str(body["server"]["management_mode"]),
             agent_token_issued=body.get("agent_token") is not None,
+            lifecycle=body["server"].get("lifecycle_state"),
         )
 
     def retire_host(self, machine: Machine) -> CoreRetireResult:
@@ -152,21 +158,18 @@ class FakeCoreInventoryAdapter:
         payload = machine.to_core_import_payload()
         self.calls.append(payload)
         existing = self._by_uid.get(machine.external_uid)
-        if existing is None:
+        created = existing is None
+        if created:
             sid = self._next_id
             self._next_id += 1
-            self._by_uid[machine.external_uid] = {"id": sid, **payload}
-            return CoreImportResult(
-                created=True,
-                server_id=sid,
-                management_mode=machine.management_mode.value,
-                agent_token_issued=machine.management_mode != ManagementMode.OBSERVE_ONLY,
-            )
-        sid = existing["id"]
+        else:
+            sid = existing["id"]
         self._by_uid[machine.external_uid] = {"id": sid, **payload}
+        observe_only = machine.management_mode == ManagementMode.OBSERVE_ONLY
         return CoreImportResult(
-            created=False,
+            created=created,
             server_id=sid,
             management_mode=machine.management_mode.value,
-            agent_token_issued=False,
+            agent_token_issued=created and not observe_only,
+            lifecycle="CORDONED" if observe_only else "SCHEDULABLE",
         )

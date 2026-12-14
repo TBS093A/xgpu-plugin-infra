@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files: [/cfg/alerts.yml]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+scrape_configs:
+  - job_name: xgpu-core
+    static_configs:
+      - targets: ["backend:9090"]
+  - job_name: xgpu-infra
+    static_configs:
+      - targets: ["xgpu-plugin-infra:8000"]
+  - job_name: xgpu-otel
+    static_configs:
+      - targets: ["otel-gateway:8889"]
+  - job_name: observability
+    static_configs:
+      - targets: ["prometheus:9090", "loki:3100", "tempo:3200", "alertmanager:9093", "otel-gateway:8888"]

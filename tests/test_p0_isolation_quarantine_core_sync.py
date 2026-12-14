@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from test_delegation_and_core_integration import _mint_core_delegation_token
 
 from xgpu_infra.app import build_core_adapter, create_app
-from xgpu_infra.domain import ManagementMode
+from xgpu_infra.domain import Consumer, ManagementMode
 from xgpu_infra.ports import (
     DisabledCoreInventoryAdapter,
     FakeCoreInventoryAdapter,
@@ -29,7 +29,9 @@ def _service() -> InfraInventoryService:
 
 
 def _auth(project_id: int | None) -> dict[str, str]:
-    token = _mint_core_delegation_token(secret=SHARED, audience="xgpu-infra", scopes=ALL_SCOPES, project_id=project_id)
+    token = _mint_core_delegation_token(
+        secret=SHARED, audience="xgpu-infra", scopes=ALL_SCOPES, project_id=project_id, caller_plugin_id=None
+    )
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -52,6 +54,7 @@ def seeded():
             owner_project_id=project,
             management_mode=ManagementMode.MANAGED,
         )
+        svc.allocate(uid, Consumer.CORE, revision=1)
     return TestClient(create_app(svc, delegation_secret=SHARED))
 
 
@@ -132,10 +135,13 @@ def test_core_adapter_is_never_a_silent_fake(monkeypatch):
     assert isinstance(build_core_adapter(), HttpCoreInventoryAdapter)
 
 
-def test_import_without_core_fails_with_503_instead_of_pretending(monkeypatch):
+def test_publishing_without_core_fails_with_503_instead_of_pretending(monkeypatch):
     svc = InfraInventoryService(store=SqliteInventoryStore(":memory:"), core=DisabledCoreInventoryAdapter())
     client = TestClient(create_app(svc, delegation_secret=SHARED))
     assert client.get("/health").json()["core_sync"] == "disabled"
-    r = _execute(client, "infra.import_host", {"external_uid": "h", "name": "h", "site": "lab"}, 1)
+    # recording a host needs no Core; publishing it does
+    assert _execute(client, "infra.import_host", {"external_uid": "h", "name": "h", "site": "lab"}, 1).status_code == 200
+    svc.allocate("h", Consumer.CORE, revision=1)
+    r = _execute(client, "infra.sync_inventory", {"site": "lab"}, 1)
     assert r.status_code == 503 and "XGPU_CORE_URL" in r.text
-    assert svc.list_machines() == []
+    assert svc.store.get_machine("h").core_server_id is None

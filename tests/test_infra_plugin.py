@@ -21,7 +21,7 @@ def test_health_and_manifest_contract():
     assert client.get("/health").json() == {
         "status": "ok",
         "plugin_id": "xgpu-infra",
-        "version": "1.2.0",
+        "version": "1.12.0",
         "core_sync": "fake",
     }
     manifest = client.get("/manifest").json()
@@ -57,10 +57,16 @@ def test_inf01_local_host_import_idempotent_observe_only_and_offline_safe():
     assert out1["created"] is True
     assert out1["machine"]["owner_project_id"] == 7
     assert out1["machine"]["management_mode"] == "observe-only"
-    assert out1["machine"]["core_server_id"] == 1
+    assert out1["machine"]["core_server_id"] is None
+    assert out1["machine"]["consumer"] == "unassigned"
+    assert not core.calls
     assert out1["machine"]["freshness_seconds"] >= 0.0
 
-    # Second import / sync is strictly idempotent (same core_server_id, created=False)
+    assignment = client.post("/operations/execute", json={
+        "operation_id": "assign", "operation_name": "infra.allocate_machine",
+        "input": {"external_uid": "lab-host-01", "consumer": "core", "resource_version": 1},
+    })
+    assert assignment.status_code == 200 and not core.calls
     r2 = client.post(
         "/operations/execute",
         json={
@@ -70,7 +76,7 @@ def test_inf01_local_host_import_idempotent_observe_only_and_offline_safe():
         },
     )
     assert r2.status_code == 200
-    assert r2.json()["output"] == {"site": "local-lab", "total": 1, "created": 0, "updated": 1}
+    assert r2.json()["output"] == {"site": "local-lab", "total": 1, "created": 1, "updated": 0}
 
     # Marking offline updates status without destroying the machine
     r3 = client.post(
@@ -104,7 +110,8 @@ def test_inf01_local_host_import_idempotent_observe_only_and_offline_safe():
         },
     )
     assert blocked.status_code == 409 and "observe-only" in blocked.text
-    assert len(core.calls) == 3
+    assert listed[0]["core_server_id"] == 1
+    assert len(core.calls) == 1
 
 
 def test_capability_inventory_read_and_managed_destroy():
@@ -125,3 +132,34 @@ def test_capability_inventory_read_and_managed_destroy():
 
     destroyed = client.post("/capabilities/infra.machine.destroy", json={"external_uid": "managed-vm-1"})
     assert destroyed.status_code == 200 and destroyed.json()["destroyed"] is True
+
+
+def test_operation_telemetry_filters_names_and_payloads(monkeypatch):
+    from opentelemetry.sdk.trace.export import SpanExportResult
+
+    from xgpu_infra.observability import CountingExporter
+
+    spans = []
+
+    def capture(self, batch):
+        spans.extend(batch)
+        return SpanExportResult.SUCCESS
+
+    monkeypatch.setattr(CountingExporter, "export", capture)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://localhost:4318/v1/traces")
+    trace = "11223344556677889900112233445566"
+    client, _ = _client()
+    with client:
+        for name in ("infra.list_machines", "private-value"):
+            response = client.post(
+                "/operations/execute",
+                headers={"traceparent": f"00-{trace}-1234567890123456-01", "X-Request-Id": "unsafe private-value"},
+                json={"operation_id": "test1", "operation_name": name, "input": {"password": "private-value"}},
+            )
+            assert trace in response.headers["traceparent"]
+        metrics = client.get("/metrics").text
+    assert {s.name for s in spans} == {"infra.list_machines", "unknown"}
+    assert all(s.context.trace_id == int(trace, 16) for s in spans)
+    assert "private-value" not in metrics + str([dict(s.attributes) for s in spans])
+    assert 'operation="infra.list_machines",status_class="2xx"' in metrics
+    assert 'operation="unknown"' in metrics
