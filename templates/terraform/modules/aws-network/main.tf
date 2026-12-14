@@ -110,6 +110,10 @@ resource "aws_security_group" "nodes" {
     cidr_blocks = [var.cidr]
   }
 
+  # Nodes fetch OS packages, NVIDIA drivers, Kubespray's images and the agent from the internet:
+  # open egress is intended. Ingress stays limited to SSH, the API and the VPC.
+  #trivy:ignore:AVD-AWS-0104
+  #trivy:ignore:AWS-0104
   egress {
     from_port   = 0
     to_port     = 0

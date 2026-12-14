@@ -2,7 +2,7 @@
   "id": "terraform",
   "label": "Terraform",
   "icon": "fa-database",
-  "lead": "Plan an environment from a plugin template or a trusted Git source, review the changes, then approve. Destroy plans delete resources, drift checks are read only, Configure hosts re-runs Ansible and Kubespray. Follow a run's live output in Run log.",
+  "lead": "Plan an environment from a template or trusted Git source, review, then approve. Destroy deletes resources, drift is read only, Configure hosts reruns Ansible/Kubespray.",
   "layout": [
     {
       "type": "operation_table",
