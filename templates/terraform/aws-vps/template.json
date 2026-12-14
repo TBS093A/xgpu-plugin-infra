@@ -1,0 +1,19 @@
+{
+  "id": "aws-vps",
+  "name": "AWS EC2 instances",
+  "description": "EC2 instances of one type in a new VPC with a public subnet, bootstrapped with Ansible.",
+  "provider": "aws",
+  "kind": "vps",
+  "ssh_user": "ubuntu",
+  "image_pattern": "^ami-[0-9a-f]{8,17}$",
+  "image_hint": "an Ubuntu AMI id of the profile's region, e.g. ami-0123456789abcdef0",
+  "stages": ["ansible"],
+  "topology": {
+    "groups": [
+      {"id": "vpc", "label": "VPC 10.43.0.0/16", "kind": "network"},
+      {"id": "subnet", "label": "Public subnet", "kind": "subnet", "inside": "vpc"},
+      {"id": "firewall", "label": "Security group", "kind": "firewall", "detail": "SSH from the runner, everything inside the VPC", "inside": "subnet"},
+      {"id": "vps", "label": "Instances", "kind": "pool", "role": "vps", "inside": "firewall"}
+    ]
+  }
+}

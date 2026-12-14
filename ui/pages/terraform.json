@@ -2,7 +2,7 @@
   "id": "terraform",
   "label": "Terraform",
   "icon": "fa-database",
-  "lead": "Review the commit and changes before approval. Destroy plans delete resources. Drift checks are read only. Refresh to see progress.",
+  "lead": "Plan an environment from a plugin template or a trusted Git source, review the changes, then approve. Destroy plans delete resources, drift checks are read only, Configure hosts re-runs Ansible and Kubespray. Follow a run's live output in Run log.",
   "layout": [
     {
       "type": "operation_table",
@@ -20,6 +20,9 @@
           },
           {
             "key": "environment"
+          },
+          {
+            "key": "template"
           },
           {
             "key": "stack"
@@ -55,7 +58,7 @@
             "key": "expires"
           }
         ],
-        "empty": "Queue a plan for a trusted Git source.",
+        "empty": "Queue a plan from a template or a trusted Git source.",
         "actions": [
           {
             "operation": "infra.tf_plan",
@@ -75,7 +78,19 @@
               "repo": "{{row.repo}}",
               "branch": "{{row.branch}}",
               "directory": "{{row.directory}}",
-              "intent": "{{row.intent}}"
+              "intent": "{{row.intent}}",
+              "template": "{{row.template}}"
+            }
+          },
+          {
+            "operation": "infra.tf_plan",
+            "label": "Configure hosts",
+            "confirm": "Run the Ansible bootstrap (and Kubespray for clusters) on this stack's hosts again?",
+            "input": {
+              "environment": "{{row.environment}}",
+              "stack": "{{row.stack}}",
+              "template": "{{row.template}}",
+              "intent": "configure"
             }
           },
           {
@@ -89,6 +104,69 @@
             }
           }
         ]
+      }
+    },
+    {
+      "type": "operation_form",
+      "props": {
+        "operation": "infra.tf_run_log",
+        "title": "Run log",
+        "submit_label": "SHOW"
+      }
+    },
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Templates",
+        "operation": "infra.list_templates",
+        "input": {},
+        "items": "items",
+        "row_key": "id",
+        "columns": [
+          {
+            "key": "id"
+          },
+          {
+            "key": "name"
+          },
+          {
+            "key": "provider"
+          },
+          {
+            "key": "kind"
+          },
+          {
+            "key": "stages"
+          },
+          {
+            "key": "image_hint"
+          },
+          {
+            "key": "description"
+          }
+        ],
+        "empty": "No templates in this build.",
+        "actions": [],
+        "row_actions": [
+          {
+            "operation": "infra.tf_plan",
+            "label": "Plan an environment",
+            "form": true,
+            "input": {
+              "template": "{{row.id}}",
+              "intent": "plan",
+              "stack": "main"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "operation_form",
+      "props": {
+        "operation": "infra.list_templates",
+        "title": "Template files",
+        "submit_label": "SHOW"
       }
     },
     {

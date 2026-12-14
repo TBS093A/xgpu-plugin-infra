@@ -1,0 +1,17 @@
+{
+  "id": "hetzner-vps",
+  "name": "Hetzner Cloud servers",
+  "description": "Standalone servers of one type in one location, reachable over SSH, bootstrapped with Ansible.",
+  "provider": "hetzner",
+  "kind": "vps",
+  "ssh_user": "root",
+  "image_pattern": "^[a-z0-9][a-z0-9._-]{1,63}$",
+  "image_hint": "a Hetzner image name, e.g. ubuntu-24.04",
+  "stages": ["ansible"],
+  "topology": {
+    "groups": [
+      {"id": "firewall", "label": "Firewall", "kind": "firewall", "detail": "SSH from the runner, ICMP"},
+      {"id": "vps", "label": "Servers", "kind": "pool", "role": "vps", "inside": "firewall"}
+    ]
+  }
+}

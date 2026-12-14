@@ -1,0 +1,22 @@
+{
+  "id": "hetzner-kubespray",
+  "name": "Hetzner Cloud Kubernetes (Kubespray)",
+  "description": "Control plane (1, 3 or 5) and workers on a private network; Kubernetes installed by Kubespray after the host bootstrap.",
+  "provider": "hetzner",
+  "kind": "kubespray",
+  "ssh_user": "root",
+  "image_pattern": "^[a-z0-9][a-z0-9._-]{1,63}$",
+  "image_hint": "a Hetzner image name supported by Kubespray, e.g. ubuntu-24.04",
+  "stages": ["ansible", "kubespray"],
+  "topology": {
+    "groups": [
+      {"id": "network", "label": "Private network 10.42.0.0/16", "kind": "network"},
+      {"id": "firewall", "label": "Firewall", "kind": "firewall", "detail": "SSH and the Kubernetes API from outside, everything inside the network", "inside": "network"},
+      {"id": "control_plane", "label": "Control plane + etcd", "kind": "pool", "role": "control_plane", "inside": "firewall"},
+      {"id": "worker", "label": "Workers", "kind": "pool", "role": "worker", "inside": "firewall"}
+    ],
+    "links": [
+      {"from": "worker", "to": "control_plane", "label": "kube-apiserver :6443"}
+    ]
+  }
+}

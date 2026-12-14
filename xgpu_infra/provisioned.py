@@ -1,0 +1,180 @@
+"""What a template stack built: its outputs checked against the environment, then taken into the inventory.
+
+After an apply the runner reports the stack's ``inventory`` and ``network`` outputs. They are checked
+against the environment definition (roles, counts, one network for a cluster, the Kubespray preflight)
+before any host is touched; the hosts then become managed machines of the project, allocated to the
+environment's consumer, and the runner gets the Ansible inventory of the next stages.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from collections import Counter
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from xgpu_infra.domain import AllocationConflict, Consumer, ManagementMode
+from xgpu_infra.kubespray import ClusterSpec, KubesprayHost, KubesprayLifecycleService
+from xgpu_infra.service import InfraInventoryService
+
+
+class Host(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{0,62}$")
+    external_uid: str = Field(pattern=r"^[a-z0-9]+-[A-Za-z0-9-]{1,100}$")
+    address: str
+    private_address: str
+    role: Literal["vps", "control_plane", "worker"]
+    sku: str = Field(min_length=1, max_length=160)
+
+    @field_validator("address", "private_address")
+    @classmethod
+    def _ip(cls, value: str) -> str:
+        return str(ipaddress.ip_address(value))
+
+
+class Network(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: str
+    location: str
+    domain: str = Field(min_length=1, max_length=200)
+
+
+class Outputs(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    inventory: tuple[Host, ...] = Field(default=(), max_length=200)
+    network: Network
+
+    def check(self, definition: dict[str, Any], *, destroyed: bool) -> None:
+        """The stack built exactly the environment's pools, in its provider and location."""
+        if (self.network.provider, self.network.location) != (definition["provider"], definition["location"]):
+            raise ValueError("The stack ran in another provider or location than the environment")
+        for field in ("name", "external_uid"):
+            dupes = [v for v, n in Counter(getattr(h, field) for h in self.inventory).items() if n > 1]
+            if dupes:
+                raise ValueError(f"Duplicate host {field}: {', '.join(dupes)}")
+        built = Counter(h.role for h in self.inventory)
+        wanted = Counter() if destroyed else Counter({p["role"]: p["count"] for p in definition["pools"]})
+        if built != wanted:
+            raise ValueError(f"The stack built {dict(built)}, the environment defines {dict(wanted)}")
+        skus = {p["role"]: p["type"]["sku"] for p in definition["pools"]}
+        wrong = [h.name for h in self.inventory if h.sku != skus.get(h.role)]
+        if wrong:
+            raise ValueError(f"Hosts of another server type than their pool: {', '.join(wrong)}")
+
+
+def site_of(definition: dict[str, Any]) -> str:
+    return f"{definition['provider']}-{definition['location']}"
+
+
+def _pool_types(definition: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {p["role"]: p["type"] for p in definition["pools"]}
+
+
+def preflight(definition: dict[str, Any], outputs: Outputs, kubespray_version: str) -> dict[str, Any]:
+    """The Kubespray rules (self-managed, a control plane, one network domain) on the hosts just built."""
+    types = _pool_types(definition)
+    spec = ClusterSpec(
+        cluster_id=f"{definition['project_id']}/{definition['name']}",
+        site=site_of(definition),
+        project_id=definition["project_id"],
+        provider_kind="self-managed",
+        kubespray_version=kubespray_version,
+        hosts=tuple(
+            KubesprayHost(
+                host_id=h.name,
+                address=h.private_address,
+                role=h.role,
+                network_domain=outputs.network.domain,
+                has_gpu=bool(types[h.role].get("gpu_count")),
+            )
+            for h in outputs.inventory
+        ),
+        etcd_backup_plan="kubespray etcd_backup_prefix on every control plane node",
+    )
+    return KubesprayLifecycleService().run_preflight(spec)
+
+
+def ansible_inventory(definition: dict[str, Any], template_id: str, outputs: Outputs, *, cluster: bool) -> dict[str, Any]:
+    """The YAML/JSON inventory of the bootstrap playbook and, for clusters, of Kubespray's groups."""
+    hosts = {
+        h.name: {
+            "ansible_host": h.address,
+            "ip": h.private_address,
+            "access_ip": h.private_address,
+            "xgpu_role": h.role,
+            "xgpu_external_uid": h.external_uid,
+        }
+        for h in outputs.inventory
+    }
+    variables: dict[str, Any] = {
+        "xgpu_project_id": definition["project_id"],
+        "xgpu_environment": definition["name"],
+        "xgpu_template": template_id,
+    }
+    children: dict[str, Any] = {}
+    if cluster:
+        planes = {h.name: {} for h in outputs.inventory if h.role == "control_plane"}
+        workers = {h.name: {} for h in outputs.inventory if h.role == "worker"}
+        variables["supplementary_addresses_in_ssl_keys"] = [
+            h.address for h in outputs.inventory if h.role == "control_plane"
+        ]
+        children = {
+            "kube_control_plane": {"hosts": planes},
+            "etcd": {"hosts": planes},
+            "kube_node": {"hosts": workers or planes},
+            "k8s_cluster": {"children": {"kube_control_plane": {}, "kube_node": {}}},
+        }
+    return {"all": {"vars": variables, "hosts": hosts, "children": children}}
+
+
+def reconcile(svc: InfraInventoryService, definition: dict[str, Any], outputs: Outputs) -> list[str]:
+    """Record the built hosts as managed machines of the project and give the free ones to the
+    environment's consumer; hosts of this environment the stack no longer has are retired or, when
+    still allocated, marked offline. Returns what happened, one line per host, for the run's log."""
+    pid, env, site = definition["project_id"], definition["name"], site_of(definition)
+    types = _pool_types(definition)
+    target = Consumer(definition.get("consumer") or Consumer.FREE.value)
+    report: list[str] = []
+    for host in outputs.inventory:
+        kind = types[host.role]
+        machine, created = svc.import_host(
+            external_uid=host.external_uid,
+            name=host.name,
+            site=site,
+            owner_project_id=pid,
+            management_mode=ManagementMode.MANAGED,
+            online=True,
+            address=host.address,
+            gpu=[{"model": kind.get("gpu_model")}] * int(kind.get("gpu_count") or 0),
+            cpu={"cores": kind["vcpus"]},
+            ram=f"{kind['ram_mib']}MiB",
+            labels={"xgpu-environment": env, "xgpu-role": host.role, "xgpu-sku": host.sku},
+        )
+        line = f"{host.name}: {'recorded' if created else 'refreshed'}"
+        if target != Consumer.FREE and machine.consumer == Consumer.FREE:
+            svc.allocate(host.external_uid, target, revision=machine.resource_version, project_id=pid)
+            line += f", allocated to {target.value}"
+        report.append(line)
+    kept = {h.external_uid for h in outputs.inventory}
+    for machine in svc.store.list_machines(site=site, project_id=pid):
+        if machine.labels.get("xgpu-environment") != env or machine.external_uid in kept:
+            continue
+        try:
+            svc.destroy_machine(machine.external_uid, project_id=pid)
+            report.append(f"{machine.name}: removed from the stack, forgotten")
+        except (AllocationConflict, PermissionError, RuntimeError) as exc:
+            svc.import_host(
+                external_uid=machine.external_uid,
+                name=machine.name,
+                site=site,
+                owner_project_id=pid,
+                management_mode=machine.management_mode,
+                online=False,
+            )
+            report.append(f"{machine.name}: removed from the stack, kept offline ({exc})")
+    return report

@@ -5,7 +5,9 @@ import psycopg
 
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.environments import CLOUD_DDL, RATE_DDL
+from xgpu_infra.runner_settings import DDL as SETTINGS_DDL
 from xgpu_infra.runs import DDL as RUN_DDL
+from xgpu_infra.runs import TEMPLATE_DDL
 from xgpu_infra.store import ALLOCATION_DDL, SqlInventoryStore
 from xgpu_infra.tfstate import DDL as STATE_DDL
 from xgpu_infra.vault import VAULT_DDL
@@ -46,6 +48,8 @@ _MIGRATIONS = (
     VAULT_DDL,
     STATE_DDL,
     RUN_DDL,
+    TEMPLATE_DDL,
+    SETTINGS_DDL,
 )
 
 

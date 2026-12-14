@@ -16,11 +16,11 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
-    mem_limit: 1g
-    cpus: 1
-    pids_limit: 128
+    mem_limit: 3g
+    cpus: 2
+    pids_limit: 1024
     tmpfs:
-      - /work:rw,exec,nosuid,nodev,size=512m,uid=20002,gid=20002,mode=0700
+      - /work:rw,exec,nosuid,nodev,size=3g,uid=20002,gid=20002,mode=0700
     secrets:
       - tf_worker
 networks:

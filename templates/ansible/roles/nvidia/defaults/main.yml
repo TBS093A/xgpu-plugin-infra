@@ -1,0 +1,2 @@
+# false until this role installs the driver itself: a GPU host without a driver is reported, not failed
+xgpu_nvidia_require_driver: false

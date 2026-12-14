@@ -1,0 +1,23 @@
+# Verifies the GPU runtime of hosts that have an NVIDIA device. Installing drivers and the
+# container toolkit is the next step of this role; a host whose GPU does not answer fails here,
+# with the reason, instead of being handed to a scheduler.
+
+- name: NVIDIA devices on the PCI bus
+  ansible.builtin.shell: set -o pipefail && lspci | grep -i nvidia
+  args:
+    executable: /bin/bash
+  register: xgpu_nvidia_pci
+  changed_when: false
+  failed_when: false
+
+- name: NVIDIA driver answers
+  when: xgpu_nvidia_pci.rc == 0
+  ansible.builtin.command: nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+  register: xgpu_nvidia_smi
+  changed_when: false
+  failed_when: xgpu_nvidia_require_driver and xgpu_nvidia_smi.rc != 0
+
+- name: GPUs of the host
+  when: xgpu_nvidia_pci.rc == 0
+  ansible.builtin.debug:
+    msg: "{{ xgpu_nvidia_smi.stdout_lines | default(['NVIDIA device present, driver not installed']) }}"

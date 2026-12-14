@@ -1,0 +1,23 @@
+# Host bootstrap run by the infra runner after every Terraform apply (and on "configure").
+# Idempotent: running it again changes nothing on a configured host.
+#
+# The inventory is written by the plugin from the stack's `inventory` output; extra vars:
+#   xgpu_project_id, xgpu_environment, xgpu_template, xgpu_kubespray (bool)
+#
+# Roles, in order: linux (preflight, packages, time, host identity), nvidia (GPU verification).
+# The XGPU agent and the collector come next as their own roles.
+
+- name: Wait until every host answers over SSH
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Wait for the connection
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+- name: Bootstrap the hosts
+  hosts: all
+  become: true
+  roles:
+    - role: linux
+    - role: nvidia

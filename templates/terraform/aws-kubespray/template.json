@@ -1,0 +1,23 @@
+{
+  "id": "aws-kubespray",
+  "name": "AWS EC2 Kubernetes (Kubespray)",
+  "description": "Control plane (1, 3 or 5) and workers in a new VPC; Kubernetes installed by Kubespray after the host bootstrap.",
+  "provider": "aws",
+  "kind": "kubespray",
+  "ssh_user": "ubuntu",
+  "image_pattern": "^ami-[0-9a-f]{8,17}$",
+  "image_hint": "an Ubuntu AMI id of the profile's region supported by Kubespray",
+  "stages": ["ansible", "kubespray"],
+  "topology": {
+    "groups": [
+      {"id": "vpc", "label": "VPC 10.43.0.0/16", "kind": "network"},
+      {"id": "subnet", "label": "Public subnet", "kind": "subnet", "inside": "vpc"},
+      {"id": "firewall", "label": "Security group", "kind": "firewall", "detail": "SSH and the Kubernetes API from outside, everything inside the VPC", "inside": "subnet"},
+      {"id": "control_plane", "label": "Control plane + etcd", "kind": "pool", "role": "control_plane", "inside": "firewall"},
+      {"id": "worker", "label": "Workers", "kind": "pool", "role": "worker", "inside": "firewall"}
+    ],
+    "links": [
+      {"from": "worker", "to": "control_plane", "label": "kube-apiserver :6443"}
+    ]
+  }
+}

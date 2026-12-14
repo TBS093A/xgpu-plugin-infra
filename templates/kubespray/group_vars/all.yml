@@ -1,0 +1,2 @@
+etcd_deployment_type: host
+download_run_once: false
