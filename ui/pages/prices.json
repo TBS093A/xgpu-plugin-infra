@@ -1,0 +1,87 @@
+{
+  "id": "prices",
+  "label": "Public prices",
+  "icon": "fa-tags",
+  "lead": "Linux compute for 730 hours. Prices sorted within currency. Hardware filters omit unknown specifications. Stock and account limits require a connected profile.",
+  "layout": [
+    {
+      "type": "stack",
+      "props": {
+        "operation": "infra.prices_ui",
+        "operations": [
+          "infra.public_offers"
+        ],
+        "frame": {
+          "version": 1,
+          "height": 1030,
+          "title": "Compare public cloud offers"
+        }
+      },
+      "children": [
+        {
+          "type": "operation_table",
+          "props": {
+            "title": "Public offers",
+            "operation": "infra.public_offers",
+            "filters": true,
+            "input": {},
+            "items": "items",
+            "row_key": "key",
+            "columns": [
+              {
+                "key": "provider",
+                "label": "Provider"
+              },
+              {
+                "key": "rate_market",
+                "label": "Market"
+              },
+              {
+                "key": "sku",
+                "label": "SKU"
+              },
+              {
+                "key": "vcpus",
+                "label": "vCPU"
+              },
+              {
+                "key": "ram_mib",
+                "label": "RAM MiB"
+              },
+              {
+                "key": "gpu_count",
+                "label": "GPU"
+              },
+              {
+                "key": "currency",
+                "label": "Currency"
+              },
+              {
+                "key": "hourly_net",
+                "label": "Hourly"
+              },
+              {
+                "key": "monthly_net",
+                "label": "Monthly"
+              },
+              {
+                "key": "rate_as_of",
+                "label": "Checked",
+                "format": "ago"
+              },
+              {
+                "key": "freshness",
+                "label": "Data",
+                "format": "badge"
+              }
+            ],
+            "empty": "No matching prices. Try fewer filters.",
+            "actions": [],
+            "row_actions": [],
+            "refresh_seconds": 300
+          }
+        }
+      ]
+    }
+  ]
+}

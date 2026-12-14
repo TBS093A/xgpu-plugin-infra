@@ -1,0 +1,11 @@
+# Optional overlay. The source file lives outside the checkout.
+services:
+  xgpu-plugin-infra:
+    environment:
+      XGPU_CLOUD_PROFILES: /run/secrets/xgpu-cloud-profiles
+    secrets:
+      - xgpu-cloud-profiles
+
+secrets:
+  xgpu-cloud-profiles:
+    file: ${XGPU_CLOUD_PROFILES_FILE:?set the absolute path to the read-only profile file}

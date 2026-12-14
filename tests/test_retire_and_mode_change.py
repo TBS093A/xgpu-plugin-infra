@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from xgpu_infra.app import create_app, load_manifest
-from xgpu_infra.domain import Machine, ManagementMode
+from xgpu_infra.domain import Consumer, Machine, ManagementMode
 from xgpu_infra.ports import (
     CoreApiError,
     FakeCoreInventoryAdapter,
@@ -21,6 +21,8 @@ def _setup(mode: ManagementMode = ManagementMode.MANAGED):
     core = FakeCoreInventoryAdapter()
     svc = InfraInventoryService(store=SqliteInventoryStore(":memory:"), core=core)
     svc.import_host(external_uid="vm-1", name="vm-1", site="lab", owner_project_id=1, management_mode=mode)
+    svc.allocate("vm-1", Consumer.CORE, revision=1)
+    svc.sync_site("lab")  # published: Core knows the host
     return TestClient(create_app(svc)), svc, core
 
 
@@ -45,12 +47,14 @@ def test_destroy_waits_for_core_to_drain_then_retires_and_forgets():
 
 
 def test_promotion_and_demotion_go_through_core_and_bump_the_revision():
-    client, _svc, core = _setup(ManagementMode.OBSERVE_ONLY)
+    client, svc, core = _setup(ManagementMode.OBSERVE_ONLY)
+    before = svc.store.get_machine("vm-1").resource_version
     promoted = _execute(client, "infra.change_management_mode", {"external_uid": "vm-1", "management_mode": "execution"})
     assert promoted.status_code == 200, promoted.text
     out = promoted.json()["output"]
     assert out["changed"] is True and out["previous_mode"] == "observe-only"
-    assert out["machine"]["management_mode"] == "execution" and out["machine"]["resource_version"] == 2
+    assert out["machine"]["management_mode"] == "execution" and out["machine"]["resource_version"] == before + 1
+    assert svc.store.get_machine("vm-1").management_mode == ManagementMode.EXECUTION
     assert core.calls[-1]["management_mode"] == "execution"
 
     same = _execute(client, "infra.change_management_mode", {"external_uid": "vm-1", "management_mode": "execution"})
@@ -103,9 +107,8 @@ def test_operations_are_declared_sync_like_they_run_and_the_ui_offers_the_mode_c
     manifest = load_manifest()
     modes = {op["name"]: op["mode"] for op in manifest["operations"]}
     assert set(modes.values()) == {"sync"}  # every handler answers in the request; none calls back
-    page = manifest["ui"]["sections"][0]["pages"][0]
+    page = next(p for p in manifest["ui"]["sections"][0]["pages"] if p["id"] == "machines")
     table = next(node for node in page["layout"] if node["type"] == "operation_table")
-    assert [a["operation"] for a in table["props"]["row_actions"]] == [
-        "infra.change_management_mode",
-        "infra.destroy_machine",
-    ]
+    assert {"infra.change_management_mode", "infra.destroy_machine"} <= {
+        a["operation"] for a in table["props"]["row_actions"]
+    }

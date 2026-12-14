@@ -1,0 +1,27 @@
+# Optional bridge for standalone Docker containers that cannot be recreated mid-job.
+# Bind only the selected json-file streams, never the Docker API socket or data directory.
+services:
+  standalone-logs:
+    profiles: [observability]
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    networks: [signals]
+    command: [--config=/cfg/external.yml]
+    user: "0:0"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    read_only: true
+    restart: unless-stopped
+    logging: {driver: local}
+    volumes:
+      - ${XGPU_OBS_DIR}/external.yml:/cfg/external.yml:ro
+      - type: bind
+        source: ${XGPU_AGENT_LOG:?set agent LogPath}
+        target: /logs/xgpu-agent-local
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${XGPU_PREVIEW_LOG:?set studio preview LogPath}
+        target: /logs/xgpu-studio-preview
+        read_only: true
+        bind: {create_host_path: false}

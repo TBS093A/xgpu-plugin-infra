@@ -1,0 +1,9 @@
+services:
+  xgpu-plugin-infra:
+    environment:
+      XGPU_TF_CONFIG_FILE: /run/secrets/infra_tf
+    secrets:
+      - infra_tf
+secrets:
+  infra_tf:
+    file: ${XGPU_TF_CONFIG_FILE:?Terraform storage configuration required}

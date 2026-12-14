@@ -1,0 +1,92 @@
+{
+  "id": "capacity",
+  "label": "Regions & quotas",
+  "icon": "fa-globe",
+  "lead": "Enter a connected profile to query its provider. Discovery does not grant access. Quotas are not stock. Blank usage means unavailable. Hetzner limits require its console.",
+  "layout": [
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Regions and zones",
+        "operation": "infra.provider_regions",
+        "filters": true,
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "key",
+        "columns": [
+          {
+            "key": "provider",
+            "label": "Cloud"
+          },
+          {
+            "key": "location",
+            "label": "Region / zone"
+          },
+          {
+            "key": "label",
+            "label": "Name or status"
+          },
+          {
+            "key": "country",
+            "label": "Country"
+          },
+          {
+            "key": "checked_at",
+            "label": "Checked"
+          }
+        ],
+        "empty": "Enter a profile from Cloud settings.",
+        "actions": [],
+        "row_actions": []
+      }
+    },
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Compute quotas",
+        "operation": "infra.account_limits",
+        "filters": true,
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "key",
+        "columns": [
+          {
+            "key": "provider",
+            "label": "Cloud"
+          },
+          {
+            "key": "location",
+            "label": "Region"
+          },
+          {
+            "key": "metric",
+            "label": "Quota"
+          },
+          {
+            "key": "limit",
+            "label": "Limit"
+          },
+          {
+            "key": "used",
+            "label": "Used"
+          },
+          {
+            "key": "remaining",
+            "label": "Remaining"
+          },
+          {
+            "key": "checked_at",
+            "label": "Checked"
+          }
+        ],
+        "empty": "Enter a profile to inspect limits.",
+        "actions": [],
+        "row_actions": []
+      }
+    }
+  ]
+}

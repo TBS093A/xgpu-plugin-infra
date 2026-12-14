@@ -1,0 +1,159 @@
+{
+  "id": "terraform",
+  "label": "Terraform",
+  "icon": "fa-database",
+  "lead": "Review the commit and changes before approval. Destroy plans delete resources. Drift checks are read only. Refresh to see progress.",
+  "layout": [
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Terraform runs",
+        "operation": "infra.tf_runs",
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "id",
+        "columns": [
+          {
+            "key": "created"
+          },
+          {
+            "key": "environment"
+          },
+          {
+            "key": "stack"
+          },
+          {
+            "key": "intent"
+          },
+          {
+            "key": "status"
+          },
+          {
+            "key": "preview"
+          },
+          {
+            "key": "events"
+          },
+          {
+            "key": "repo"
+          },
+          {
+            "key": "branch"
+          },
+          {
+            "key": "directory"
+          },
+          {
+            "key": "sha"
+          },
+          {
+            "key": "digest"
+          },
+          {
+            "key": "expires"
+          }
+        ],
+        "empty": "Queue a plan for a trusted Git source.",
+        "actions": [
+          {
+            "operation": "infra.tf_plan",
+            "label": "New plan",
+            "form": true,
+            "input": {}
+          }
+        ],
+        "row_actions": [
+          {
+            "operation": "infra.tf_plan",
+            "label": "Run again",
+            "form": true,
+            "input": {
+              "environment": "{{row.environment}}",
+              "stack": "{{row.stack}}",
+              "repo": "{{row.repo}}",
+              "branch": "{{row.branch}}",
+              "directory": "{{row.directory}}",
+              "intent": "{{row.intent}}"
+            }
+          },
+          {
+            "operation": "infra.tf_approve",
+            "label": "Approve and execute",
+            "confirm": "Execute this saved plan, including all listed deletions? Only REVIEW plans can run.",
+            "input": {
+              "id": "{{row.id}}",
+              "digest": "{{row.digest}}",
+              "intent": "{{row.intent}}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Stacks",
+        "operation": "infra.list_states",
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "key",
+        "columns": [
+          {
+            "key": "environment"
+          },
+          {
+            "key": "stack"
+          },
+          {
+            "key": "status"
+          },
+          {
+            "key": "serial"
+          },
+          {
+            "key": "acquired"
+          }
+        ],
+        "empty": "No Terraform records in this project.",
+        "actions": [],
+        "row_actions": []
+      }
+    },
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Latest 100 revisions",
+        "operation": "infra.state_history",
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "key",
+        "columns": [
+          {
+            "key": "environment"
+          },
+          {
+            "key": "stack"
+          },
+          {
+            "key": "serial"
+          },
+          {
+            "key": "created"
+          },
+          {
+            "key": "restored_from"
+          }
+        ],
+        "empty": "No Terraform records in this project.",
+        "actions": [],
+        "row_actions": []
+      }
+    }
+  ]
+}

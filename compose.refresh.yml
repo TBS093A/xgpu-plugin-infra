@@ -1,0 +1,4 @@
+services:
+  xgpu-plugin-infra:
+    environment:
+      XGPU_CLOUD_AUTO_REFRESH: "1"

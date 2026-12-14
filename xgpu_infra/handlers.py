@@ -1,26 +1,32 @@
 """The plugin's operations and capabilities as one registry of typed handlers (Command pattern).
 
-Each manifest operation / capability maps to a ``Handler``: a Pydantic model for its input and a
-use case over ``InfraInventoryService``. The HTTP adapter (``app.py``) only authenticates, resolves
-the handler, maps domain errors and wraps the output; it knows no operation by name. ``create_app``
-refuses to start when the manifest and this registry disagree, so a declared operation can never
-fall through to "unsupported" and an implemented one can never be unreachable.
+Each manifest operation / capability maps to a ``Handler``: a Pydantic model for its input, a use
+case run with the caller's ``CallContext`` and an access ``Policy``. The HTTP adapter (``app.py``)
+only authenticates, resolves the handler, maps domain errors and wraps the output; it knows no
+operation by name. ``create_app`` refuses to start when the manifest and this registry disagree, so
+a declared operation can never fall through to "unsupported" and an implemented one can never be
+unreachable.
 """
 
 from __future__ import annotations
 
+import enum
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from xgpu_infra import runs, tfstate
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
     TargetKind,
     render_collector_profile,
 )
-from xgpu_infra.domain import ManagementMode
+from xgpu_infra.domain import Consumer, ManagementMode
+from xgpu_infra.environments import Environment, ProjectCloud
 from xgpu_infra.quarantine import (
     ArtifactKind,
     QuarantineScanRequest,
@@ -29,12 +35,62 @@ from xgpu_infra.quarantine import (
 )
 from xgpu_infra.service import InfraInventoryService
 
+UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+
+
+class AccessDenied(PermissionError):
+    """The call is authenticated but not allowed for this operation (HTTP 403)."""
+
+
+class ServiceDisabled(RuntimeError):
+    """The operation's backing service is not configured in this deployment (HTTP 503)."""
+
+
+@dataclass(frozen=True)
+class CallContext:
+    svc: InfraInventoryService
+    cloud: ProjectCloud
+    project_id: int | None  # the delegation token's project, else the requested one (dev mode)
+    consumer: Consumer | None  # set when a consumer plugin (harness, artex) calls on its own behalf
+    signed: bool  # a verified delegation token (never in the insecure dev mode)
+
+
+class Policy(enum.Enum):
+    ANY = "any"
+    PROJECT = "project"  # a Core project of a person, never a consumer plugin
+    SIGNED_PROJECT = "signed_project"  # PROJECT, and through a verified delegation token
+    GLOBAL = "global"  # platform-wide state: refused when scoped to a project
+
+    def check(self, ctx: CallContext) -> None:
+        if self is Policy.GLOBAL and ctx.project_id is not None:
+            raise AccessDenied("Sites are global")
+        if self in (Policy.PROJECT, Policy.SIGNED_PROJECT) and (
+            ctx.project_id is None or ctx.project_id < 1 or ctx.consumer is not None
+        ):
+            raise AccessDenied("Choose a Core project")
+        if self is Policy.SIGNED_PROJECT and not ctx.signed:
+            raise AccessDenied("Signed project delegation required")
+
+
 # --- inputs --------------------------------------------------------------------------------------
 
 
 class _Input(BaseModel):
     # ``project_id`` is resolved from the delegation token by the adapter, never read from here
     model_config = ConfigDict(extra="ignore", frozen=True)
+
+
+class RawInput(BaseModel):
+    """Input validated by the use case itself (cloud catalog models); ``project_id`` is dropped."""
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+    def data(self) -> dict[str, Any]:
+        return {k: v for k, v in self.model_dump().items() if k != "project_id"}
+
+
+class NoInput(_Input):
+    pass
 
 
 class SiteFilterInput(_Input):
@@ -45,6 +101,13 @@ class SiteInput(_Input):
     site: str = Field(min_length=1, max_length=128)
 
 
+class RegisterSiteInput(_Input):
+    name: str = Field(min_length=1, max_length=128)
+    location: str = "local-lab"
+    region: str = "local"
+    description: str = ""
+
+
 class MachineRefInput(_Input):
     external_uid: str = Field(min_length=1, max_length=128)
 
@@ -53,12 +116,18 @@ class ModeChangeInput(MachineRefInput):
     management_mode: ManagementMode
 
 
+class AllocateInput(MachineRefInput):
+    consumer: Consumer
+    resource_version: int = Field(ge=1)
+    drained: bool = False
+
+
 class ImportHostInput(MachineRefInput):
     name: str = Field(min_length=1, max_length=200)
     site: str = Field(min_length=1, max_length=128)
     pool_id: int | None = None
     management_mode: ManagementMode = ManagementMode.OBSERVE_ONLY
-    online: bool = True
+    online: bool = False  # an inventory record is no proof of liveness
     address: str | None = Field(default=None, max_length=255)
     gpu: list[dict[str, Any]] | None = None
     cpu: dict[str, Any] | None = None
@@ -70,9 +139,11 @@ class CollectorProfileInput(_Input):
     target_kind: TargetKind
     site: str = Field(min_length=1, max_length=128)
     otlp_gateway_endpoint: str = Field(min_length=1, max_length=512)
+    server_id: int | None = None
+    bearer_auth: bool = False
     has_nvidia_gpu: bool = False
     scrape_interval_seconds: int = Field(default=15, ge=1, le=3600)
-    buffer_max_mb: int = Field(default=256, ge=1, le=65536)
+    buffer_max_mb: int = Field(default=128, ge=1, le=65536)
 
 
 class ScanInput(_Input):
@@ -84,11 +155,11 @@ class ScanInput(_Input):
     runtime_profile: str = "untrusted_workload"
 
 
-# --- use cases -----------------------------------------------------------------------------------
+# --- use cases: inventory ------------------------------------------------------------------------
 
 
-def _machines(svc: InfraInventoryService, inp: SiteFilterInput, pid: int | None) -> dict[str, Any]:
-    items = svc.list_machines(site=inp.site, project_id=pid)
+def _machines(ctx: CallContext, inp: SiteFilterInput) -> dict[str, Any]:
+    items = ctx.svc.list_machines(site=inp.site, project_id=ctx.project_id, consumer=ctx.consumer)
     # the counts feed the dashboard section's stat cards (manifest ui)
     return {
         "items": items,
@@ -97,16 +168,28 @@ def _machines(svc: InfraInventoryService, inp: SiteFilterInput, pid: int | None)
     }
 
 
-def _inventory(svc: InfraInventoryService, inp: SiteFilterInput, pid: int | None) -> dict[str, Any]:
-    return {"sites": svc.list_sites(project_id=pid), "machines": svc.list_machines(site=inp.site, project_id=pid)}
+def _sites(ctx: CallContext, _inp: NoInput) -> dict[str, Any]:
+    return {"items": ctx.svc.list_sites(ctx.project_id, consumer=ctx.consumer)}
 
 
-def _import_host(svc: InfraInventoryService, inp: ImportHostInput, pid: int | None) -> dict[str, Any]:
-    machine, created = svc.import_host(
-        external_uid=inp.external_uid,
-        name=inp.name,
-        site=inp.site,
-        owner_project_id=pid,
+def _register_site(ctx: CallContext, inp: RegisterSiteInput) -> dict[str, Any]:
+    site = ctx.svc.register_site(inp.name.strip(), location=inp.location, region=inp.region, description=inp.description)
+    return {"site": site.to_dict()}
+
+
+def _inventory(ctx: CallContext, inp: SiteFilterInput) -> dict[str, Any]:
+    return {
+        "sites": ctx.svc.list_sites(ctx.project_id, consumer=ctx.consumer),
+        "machines": ctx.svc.list_machines(site=inp.site, project_id=ctx.project_id, consumer=ctx.consumer),
+    }
+
+
+def _import_host(ctx: CallContext, inp: ImportHostInput) -> dict[str, Any]:
+    machine, created = ctx.svc.import_host(
+        external_uid=inp.external_uid.strip(),
+        name=inp.name.strip(),
+        site=inp.site.strip(),
+        owner_project_id=ctx.project_id,
         pool_id=inp.pool_id,
         management_mode=inp.management_mode,
         online=inp.online,
@@ -119,25 +202,34 @@ def _import_host(svc: InfraInventoryService, inp: ImportHostInput, pid: int | No
     return {"created": created, "machine": machine.to_dict()}
 
 
-def _sync_site(svc: InfraInventoryService, inp: SiteInput, pid: int | None) -> dict[str, Any]:
-    return svc.sync_site(inp.site, project_id=pid)
+def _allocate(ctx: CallContext, inp: AllocateInput) -> dict[str, Any]:
+    machine = ctx.svc.allocate(
+        inp.external_uid, inp.consumer, revision=inp.resource_version, project_id=ctx.project_id, drained=inp.drained
+    )
+    return {"machine": machine}
 
 
-def _destroy(svc: InfraInventoryService, inp: MachineRefInput, pid: int | None) -> dict[str, Any]:
-    return svc.destroy_machine(inp.external_uid, project_id=pid)
+def _sync_site(ctx: CallContext, inp: SiteInput) -> dict[str, Any]:
+    return ctx.svc.sync_site(inp.site, project_id=ctx.project_id)
 
 
-def _change_mode(svc: InfraInventoryService, inp: ModeChangeInput, pid: int | None) -> dict[str, Any]:
-    return svc.change_management_mode(inp.external_uid, inp.management_mode, project_id=pid)
+def _destroy(ctx: CallContext, inp: MachineRefInput) -> dict[str, Any]:
+    return ctx.svc.destroy_machine(inp.external_uid, project_id=ctx.project_id)
 
 
-def _collector_profile(_svc: InfraInventoryService, inp: CollectorProfileInput, pid: int | None) -> dict[str, Any]:
+def _change_mode(ctx: CallContext, inp: ModeChangeInput) -> dict[str, Any]:
+    return ctx.svc.change_management_mode(inp.external_uid, inp.management_mode, project_id=ctx.project_id)
+
+
+def _collector_profile(ctx: CallContext, inp: CollectorProfileInput) -> dict[str, Any]:
     return render_collector_profile(
         CollectorProfileRequest(
             target_kind=inp.target_kind,
             site=inp.site,
             otlp_gateway_endpoint=inp.otlp_gateway_endpoint,
-            project_id=pid,
+            project_id=ctx.project_id,
+            server_id=inp.server_id,
+            bearer_auth=inp.bearer_auth,
             has_nvidia_gpu=inp.has_nvidia_gpu,
             scrape_interval_seconds=inp.scrape_interval_seconds,
             buffer_max_mb=inp.buffer_max_mb,
@@ -145,7 +237,7 @@ def _collector_profile(_svc: InfraInventoryService, inp: CollectorProfileInput, 
     )
 
 
-def _scan(_svc: InfraInventoryService, inp: ScanInput, _pid: int | None) -> dict[str, Any]:
+def _scan(_ctx: CallContext, inp: ScanInput) -> dict[str, Any]:
     report = run_quarantine_scan(
         QuarantineScanRequest(
             repo_url=inp.repo_url,
@@ -159,36 +251,116 @@ def _scan(_svc: InfraInventoryService, inp: ScanInput, _pid: int | None) -> dict
     return report.to_dict()
 
 
+# --- use cases: cloud catalogs, credentials, environments ---------------------------------------
+
+
+def _cloud(call: Callable[[ProjectCloud, int, dict[str, Any]], Any]) -> Callable[[CallContext, RawInput], Any]:
+    def run(ctx: CallContext, inp: RawInput) -> Any:
+        return call(ctx.cloud, ctx.project_id, inp.data())
+
+    return run
+
+
+def _public_offers(ctx: CallContext, inp: RawInput) -> dict[str, Any]:
+    return ctx.cloud.offers(**inp.data())
+
+
+# --- use cases: Terraform state and runs ---------------------------------------------------------
+
+
+def _states(history: bool) -> Callable[[CallContext, NoInput], Any]:
+    def run(ctx: CallContext, _inp: NoInput) -> Any:
+        if not os.getenv("XGPU_TF_CONFIG_FILE"):
+            raise ServiceDisabled("Terraform storage is disabled")
+        return tfstate.metadata(ctx.svc.store.state_connection, ctx.project_id, history)
+
+    return run
+
+
+def _tf_run(op: str) -> Callable[[CallContext, RawInput], Any]:
+    def run(ctx: CallContext, inp: RawInput) -> Any:
+        return runs.operation(ctx.svc.store, op, ctx.project_id, inp.data())
+
+    return run
+
+
+# --- use cases: plugin-owned views (frame scripts) -----------------------------------------------
+
+
+def _ui_script(filename: str) -> Callable[[CallContext, NoInput], dict[str, str]]:
+    def run(_ctx: CallContext, _inp: NoInput) -> dict[str, str]:
+        # a fixed reviewed artifact, pinned by the sha256 in the manifest; never a request-supplied path
+        return {"script": (UI_DIR / filename).read_text(encoding="utf-8")}
+
+    return run
+
+
 # --- registry ------------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class Handler:
-    input_model: type[_Input]
-    run: Callable[[InfraInventoryService, Any, int | None], Any]
-    steps: tuple[str, ...]
+    input_model: type[BaseModel]
+    run: Callable[[CallContext, Any], Any]
+    steps: tuple[str, ...] = ()
+    policy: Policy = Policy.ANY
 
-    def __call__(self, svc: InfraInventoryService, raw_input: Mapping[str, Any], project_id: int | None) -> Any:
-        """Validate the input (a ``ValidationError`` is a ``ValueError``: 422) and run the use case."""
-        return self.run(svc, self.input_model.model_validate(dict(raw_input)), project_id)
+    def __call__(self, ctx: CallContext, raw_input: Mapping[str, Any]) -> Any:
+        """Check access, validate the input (a ``ValidationError`` is a ``ValueError``: 422), run it."""
+        self.policy.check(ctx)
+        return self.run(ctx, self.input_model.model_validate(dict(raw_input)))
 
+
+_P = Policy.PROJECT
 
 OPERATIONS: dict[str, Handler] = {
+    # inventory
     "infra.list_machines": Handler(SiteFilterInput, _machines, ("list_machines",)),
-    "infra.import_host": Handler(ImportHostInput, _import_host, ("record_machine", "sync_core_api")),
+    "infra.list_sites": Handler(NoInput, _sites, ("list_sites",)),
+    "infra.register_site": Handler(RegisterSiteInput, _register_site, ("register_site",), Policy.GLOBAL),
+    "infra.import_host": Handler(ImportHostInput, _import_host, ("record_machine",)),
+    "infra.allocate_machine": Handler(AllocateInput, _allocate, ("allocate_machine",)),
     "infra.sync_inventory": Handler(SiteInput, _sync_site, ("sync_site",)),
     "infra.destroy_machine": Handler(MachineRefInput, _destroy, ("retire_in_core", "forget_machine")),
     "infra.change_management_mode": Handler(ModeChangeInput, _change_mode, ("change_management_mode", "sync_core_api")),
     "infra.render_collector_profile": Handler(CollectorProfileInput, _collector_profile, ("render_collector_profile",)),
     "infra.scan_source": Handler(ScanInput, _scan, ("quarantine_scan",)),
+    # cloud catalogs, credentials, environments (project-only)
+    "infra.public_offers": Handler(RawInput, _public_offers, ("public_offers",)),
+    "infra.compare_offers": Handler(RawInput, _cloud(lambda c, pid, d: c.compare(pid, d)), (), _P),
+    "infra.provider_regions": Handler(RawInput, _cloud(lambda c, pid, d: c.account_info(pid, d, False)), (), _P),
+    "infra.account_limits": Handler(RawInput, _cloud(lambda c, pid, d: c.account_info(pid, d, True)), (), _P),
+    "infra.credential_challenge": Handler(RawInput, _cloud(lambda c, pid, d: c.vault.envelope.challenge(pid)), (), _P),
+    "infra.save_credentials": Handler(RawInput, _cloud(lambda c, pid, d: c.vault.save(pid, d)), (), _P),
+    "infra.list_profiles": Handler(RawInput, _cloud(lambda c, pid, d: {"items": c.accounts(pid)}), (), _P),
+    "infra.disconnect_profile": Handler(RawInput, _cloud(lambda c, pid, d: c.disconnect(pid, str(d["profile"]))), (), _P),
+    "infra.estimate_costs": Handler(RawInput, _cloud(lambda c, pid, d: {"items": c.costs(pid)}), (), _P),
+    "infra.refresh_catalog": Handler(RawInput, _cloud(lambda c, pid, d: c.refresh(pid, str(d["profile"]))), (), _P),
+    "infra.list_server_types": Handler(
+        RawInput,
+        _cloud(lambda c, pid, d: {"items": c.types(pid, str(d.get("profile", "")), str(d.get("search", "")))}),
+        (),
+        _P,
+    ),
+    "infra.save_environment": Handler(
+        RawInput, _cloud(lambda c, pid, d: c.save(pid, Environment.model_validate(d))), (), _P
+    ),
+    "infra.list_environments": Handler(RawInput, _cloud(lambda c, pid, d: {"items": c.environments(pid)}), (), _P),
+    # Terraform state and runs
+    "infra.list_states": Handler(NoInput, _states(False), (), _P),
+    "infra.state_history": Handler(NoInput, _states(True), (), _P),
+    **{op: Handler(RawInput, _tf_run(op), (), Policy.SIGNED_PROJECT) for op in sorted(runs.OPS)},
+    # plugin-owned views
+    "infra.prices_ui": Handler(NoInput, _ui_script("prices.js")),
+    "infra.cloud_ui": Handler(NoInput, _ui_script("cloud.js")),
 }
 
 CAPABILITIES: dict[str, Handler] = {
-    "infra.inventory.read": Handler(SiteFilterInput, _inventory, ()),
-    "infra.host.import": Handler(ImportHostInput, _import_host, ()),
-    "infra.machine.destroy": Handler(MachineRefInput, _destroy, ()),
-    "infra.collector.profile": Handler(CollectorProfileInput, _collector_profile, ()),
-    "infra.artifact.scan": Handler(ScanInput, _scan, ()),
+    "infra.inventory.read": Handler(SiteFilterInput, _inventory),
+    "infra.host.import": Handler(ImportHostInput, _import_host),
+    "infra.machine.destroy": Handler(MachineRefInput, _destroy),
+    "infra.collector.profile": Handler(CollectorProfileInput, _collector_profile),
+    "infra.artifact.scan": Handler(ScanInput, _scan),
 }
 
 

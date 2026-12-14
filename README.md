@@ -4,12 +4,12 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
 
 ## Responsibilities & Boundaries
 
-- Owns `Site` / `Location` and `Machine` inventory in its own durable plugin store (`SqliteInventoryStore` by default for local-lab).
+- Owns `Site` / `Location` and `Machine` inventory in its own durable plugin store (PostgreSQL or SQLite).
 - Syncs discovered hosts into XGPU Core **exclusively** through the versioned Core API `POST /compute/v1/import-host` — never writes directly to Core PostgreSQL tables.
 - Supports graduated `ManagementMode`:
   - `observe-only`: discovers & syncs host inventory/freshness without installing an agent, without taking ownership into Terraform, and strictly refuses `infra.destroy_machine` (`409 Conflict`).
   - `execution`: agent runs workloads while host lifecycle remains external.
-  - `managed`: full infrastructure lifecycle managed by `xgpu-infra`.
+  - `managed`: records management intent. The inventory operations do not provision, stop or decommission physical hosts.
 - `infra.change_management_mode` moves a machine between modes through Core (core API ≥ 2.2.0):
   promotion out of `observe-only` keeps the host **cordoned** until the agent runs — issue its token
   in XGPU (`POST /servers/{id}/token`), install the agent, uncordon; the token never travels through
@@ -37,8 +37,9 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
   `servers:write` **and** `infra:import`, and the plugin must be installed and enabled in Core:
   Core accepts `external_plugin_id: xgpu-infra` only from such a credential, and a re-import only
   refreshes hosts of the token's own project.
-- Without `XGPU_CORE_URL`, `infra.import_host` / `infra.sync_inventory` answer `503` instead of
-  reporting hosts that never reached Core; the in-memory fake Core is used only in the explicit
+- Without `XGPU_CORE_URL`, publishing (`infra.sync_inventory`, releasing or retiring a Core host,
+  changing the mode of a published host) answers `503` instead of reporting hosts that never reached
+  Core; recording a host with `infra.import_host` needs no Core; the in-memory fake Core is used only in the explicit
   insecure dev mode. `GET /health` reports which one is active as `core_sync`
   (`core-api` | `fake` | `disabled`).
 
@@ -49,32 +50,160 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
 - Symlinks are never followed (reported in `coverage.skipped_symlinks`), files above 5 MiB are
   reported unsupported, and more than 20 000 files make the scan `PARTIAL` — never `CLEAN`.
 
-## Running as a container
+## Deployment with Core
 
-Every release publishes `ghcr.io/tbs093a/xgpu-plugin-infra:<version>` (and `:latest`). The service
-listens on port 8000. Environment:
+1. Run `psql -f provision.sql` in the XGPU database once as its administrator, with a generated `INFRA_PASSWORD` environment variable. Infra connects as the new non-superuser role. It applies versioned DDL in `xgpu_infra/postgres.py` on startup, scoped to schema `xgpu_infra`.
+2. Create a private env file outside the repository (mode 0600). Set `XGPU_INFRA_DSN=postgresql://xgpu_infra:<encoded-password>@postgres:5432/xgpu`, `XGPU_CORE_TOKEN` (Bearer credential with only `servers:write`) and `XGPU_INFRA_WRITERS` (space-separated delegated actor IDs such as `user:1`). Without the writer list, delegated operation scopes alone govern writes. The overlay inherits the delegation key from the base Compose service.
+3. Build the image, set `XGPU_INFRA_IMAGE_TAG` and `XGPU_INFRA_ENV_FILE` (absolute path) and append `compose.infra.yml` as a second Compose file. Recreate just `xgpu-plugin-infra`. The overlay uses `XGPU_CORE_URL=http://backend:9090`.
+4. Register the service's GET /manifest via POST /plugins/register with base_url http://xgpu-plugin-infra:8000. Enable it if new. Core maps operations to MCP and renders the Infrastructure pages from the stored manifest. Re-register after upgrading it.
 
 - `XGPU_DELEGATION_SECRET`: the backend's delegation key (required).
-- `XGPU_INFRA_DB` (default `/data/infra.db`, a volume): the inventory database (SQLite, WAL; the
-  schema is versioned and migrated on start, and a database from a newer plugin version is refused).
-  Unset, the inventory lives in memory and is lost on restart.
-- `XGPU_CORE_URL` / `XGPU_CORE_TOKEN`: push the inventory to the xgpu Core API (without them host
-  import and sync are disabled, see above).
+- `XGPU_INFRA_DSN`: PostgreSQL for the inventory, catalogs, Terraform state and runs (schema
+  `xgpu_infra`, versioned DDL, advisory locks). Without it, `XGPU_INFRA_DB` (default
+  `/data/infra.db`, a volume) holds the inventory and catalogs in SQLite (WAL; the schema is
+  versioned and migrated on start, and a database from a newer plugin version is refused). Unset,
+  the inventory lives in memory and is lost on restart.
+- `XGPU_CORE_URL` / `XGPU_CORE_TOKEN`: publish the inventory to the xgpu Core API (without them
+  publishing is disabled, see above).
 - `XGPU_INFRA_QUARANTINE_ROOT` (default `/data/quarantine`): the only directory scans may read.
 
-```bash
-docker run -d -p 8000:8000 -e XGPU_DELEGATION_SECRET=... ghcr.io/tbs093a/xgpu-plugin-infra:latest
+## Machine assignments
+
+Sites are global. Use Project machines to create a project-owned host, or Machines for global inventory. Use a stable external UID. Import stores the host locally in Infra. It starts unassigned. Version 2 of the database schema preserves old Core links as Core assignments.
+
+- Use Machines → Assign / release or call `infra.allocate_machine` with the external UID, the latest resource_version from `infra.list_machines`, and a consumer (core, harness, artex or unassigned). Only one consumer can hold a host. Allocation does not start agents.
+- Sync Core publishes only Core assignments. Project-scoped requests use the project delegated by Core. A site sync may complete partially. Retry with the same UIDs. Agent enrollment is separate.
+- A delegated `infra.inventory.read` from xgpu-harness or xgpu-artex returns only its project's assigned inventory. Pass the caller and project through Core. Payload fields cannot select a different consumer. Global inventory is for operators.
+- Releasing a Core host retires it through Core's `POST /compute/v1/retire-host`: Core drains its work first (`409` while attempts run: release again), then parks it with the agent token revoked. Hosts of other consumers need drained=true, an operator attestation that workloads and agents are stopped. If the first import timed out, retry sync to resolve the registration. The original Core ID remains for traceability. Returning a parked node to training requires an operator to re-enable scheduling in Core.
+- Existing Core servers are not adopted. Removing an unassigned record leaves the actual host and any parked Core registration untouched.
+
+Without a DSN the container uses SQLite at /data/infra.db. Changing stores does not migrate old records. Check and export any existing inventory first. Use an isolated database with TEST_INFRA_DSN to exercise the PostgreSQL tests.
+
+## Project cloud catalog and definitions
+
+Add `compose.catalog.yml` to the Compose files and set `XGPU_CLOUD_PROFILES_FILE` to an absolute private JSON file outside the checkout. The plugin runs as UID 10001 and needs read access to that mount. Keep credentials out of operation arguments, environment names, images and logs. Core records operation arguments. For deployments without Compose, mount the file read-only and set `XGPU_CLOUD_PROFILES` to its path inside the container.
+
+The file is an array of profiles. Each profile is scoped to one Core project and a default region or zone. Optionally grant other regions using `allowed_locations`. Each extra region appears as `name@region` with its own cached offers. Use a new profile name for a different account. The sample below shows the shape only. Replace the placeholder through the deployment's secret management system.
+
+```json
+[
+  {
+    "project_id": 42,
+    "name": "lab-fsn",
+    "provider": "hetzner",
+    "location": "fsn1",
+    "allowed_locations": ["hel1"],
+    "credentials": {"token": "<read-only token>"}
+  }
+]
 ```
 
-Then install it in xgpu: Plugins -> Available on GitHub -> Install, with the service URL the
-backend reaches (in docker compose: `http://xgpu-plugin-infra:8000`).
+| Provider | Location | Keys in credentials | Read API |
+| --- | --- | --- | --- |
+| hetzner | fsn1 | token | [Server Types](https://docs.hetzner.cloud/reference/cloud) |
+| aws | eu-central-1 | access_key_id, secret_access_key, optional session_token | [DescribeInstanceTypes](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceTypes.html) |
+| ovh | GRA11 | cloud_project and either token or client_id + client_secret | [EU Public Cloud flavors](https://developers.eu.ovhcloud.com/reference/public-cloud/compute/instances/service-references/) |
+| azure | westeurope | subscription_id, tenant_id and either token or client_id + client_secret | [Resource SKUs](https://learn.microsoft.com/en-us/rest/api/compute/resource-skus/list) |
+| gcp | europe-west4-a | cloud_project and either token or client_email + private_key | [Machine types](https://docs.cloud.google.com/compute/docs/reference/rest/v1/machineTypes/list) |
+
+Use read-only provider grants. An operator must rotate supplied temporary tokens. OAuth credentials for Azure and OVH or a Google service account allow the adapter to acquire an access token during refresh. Profiles are read on demand. A replaced bind-mounted file can require recreating the plugin container.
+
+1. Select the Core project in **Cloud catalog**. Use **Connect / refresh** on an authorized regional profile to test access and cache the returned catalog. **Clear catalog** deletes that snapshot and retains saved definitions. To revoke access, remove the grant from the secret file and rotate the provider credential. A failed or empty refresh preserves the previous snapshot. Check the refresh timestamp before planning. Large catalogs can exceed the Core transport timeout. Check the timestamp before retrying.
+2. Select **Define environment** on a type. Enter a unique name, image, target consumer and node count. Kubespray definitions use this SKU for workers and a separate control-plane SKU with 1, 3 or 5 nodes. The image is a reference for later provisioning and is not validated against the cloud.
+3. Review totals in **Environments**. Edits use optimistic revision checks. Definitions retain the selected machine specifications and a Terraform state key scoped to project and environment. No CLI, cloud provisioning, billing queries, agent deployment or cluster operations run here.
+
+For MCP, provide the Core project in `params.project_id`. Read operations are `infra.list_profiles`, `infra.list_server_types` (optional profile and search), `infra.list_environments` and `infra.estimate_costs`. Writes are `infra.refresh_catalog`, `infra.disconnect_profile` and `infra.save_environment`. They require project write access, the appropriate plugin scope and any configured operator allowlist. Group membership is not inferred from a project ID.
+
+A listed type does not guarantee capacity. Restriction, regional activation and stock signals differ across providers. Unknown fields remain unset. Disk sizes describe the provider's included or instance storage, and GPU counts describe attached accelerators where reported. No separate disks, optional accelerators, or rates are inferred.
+
+### Cost estimates
+
+Hetzner profiles read the account currency from /pricing and regional net prices from /server_types. Both endpoints must be accessible. The estimates cover compute only. Monthly and hourly rates are alternative scenarios. Saved definitions retain prices as of catalog_at until explicitly updated. Project totals separate currencies and put missing monthly prices in an Unpriced row. AWS, Azure and OVH use operator-imported price snapshots on the next catalog refresh. GCP exposes sizing only. No provider invoice or usage records are fetched.
+
+## Cloud settings
+
+Use HTTPS or a localhost tunnel. Add compose.vault.yml and set XGPU_VAULT_KEY_FILE to the absolute path of a protected random 32-byte binary key readable by UID 10001. Back it up separately from the database before storing real credentials. Changing this key without re-encrypting existing records makes them unreadable. On all replicas use the same persistent key. Browser challenges live in one process for 120 seconds and require sticky routing or one worker.
+
+Select a project in Cloud settings. Use a unique lowercase profile name, a region (zone on GCP) and revision 0. For rotation provide the current revision and all replacement fields. Credentials must permit regional catalog reads. Verification runs before persistence. Refresh Cloud catalog after saving. Clearing a cached catalog leaves credentials intact. Revoke compromised credentials at the provider. File-based profiles remain operator-managed.
+
+The browser encrypts form fields before submitting to Tower. Never paste secrets into a generic operation, MCP call, project label, or CLI argument. The plugin binds encrypted records to project, name and revision. Restrict permission to install plugins, manage credentials and access the running container. The plugin can decrypt stored credentials. The key must stay outside the database.
+
+## Public prices
+
+Run from the Compose directory. Each command replaces a single snapshot after a complete fetch. With compose.refresh.yml enabled, imported markets are checked automatically. Existing project definitions keep their prices until saved again.
+
+```sh
+docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.rates aws eu-central-1
+docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.rates azure westeurope
+docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.rates ovh PL
+```
+
+Search in Public prices or infra.public_offers using provider, market, search and offset. AWS uses shared Linux On-Demand EC2, Azure uses standard consumption without Windows, Spot or Low Priority. OVH uses the explicitly selected subsidiary and optional product suffix, for example PL:3AZ. For file profiles specify ovh_markets as a map from region to billing market. No automatic market inference. Public monthly figures use 730 hours. Conflicting rates are omitted. Provider availability, actual invoices, credits, taxes and optional services require separate checks.
+
+### Freshness and capacity
+
+Add compose.refresh.yml to COMPOSE_FILE for XGPU_CLOUD_AUTO_REFRESH=1. The plugin checks due work once per minute. Connected catalogs (after the first Connect / refresh) update every five minutes. Clearing the catalog unsubscribes that profile. Imported public markets and supported markets linked to active catalogs refresh hourly. AWS uses a conditional request with the previous ETag. Overlapping refresh loops use PostgreSQL advisory locks. Failed reads leave the previous snapshot in place. A snapshot older than two intervals is marked stale. Visible comparison tables reload every five minutes. Manual refresh also works.
+
+Project environments preserve their original totals alongside a current monthly estimate when every pool has a recent rate. Rate changes never edit approved definitions. No currency conversion. Price order is within currency. The hourly budget requires a currency. Public sizing filters include known hardware only. EC2 public GPU counts are limited to G, Gr and P families because the pricing CSV also counts some non-GPU accelerators.
+
+Use infra.compare_offers, infra.provider_regions and infra.account_limits with a Core project. Regions and quotas use a connected profile name and query the provider on request. Additional permissions may be needed for AWS DescribeRegions and ListServiceQuotas, Azure subscription locations and Compute usages, OVH regions and quotas, or GCP zones and regions. AWS reports applied EC2 limits without usage. Hetzner quotas require its console. GCP usage is regional. Discovery does not grant access or reserve stock. Only an explicit positive Hetzner location availability flag passes the confirmed stock filter.
+
+## Dashboard
+
+Edit the [plugin-owned UI sources](ui/README.md) and regenerate the installation manifest with `python ui/build.py`. The public comparison view and cloud connection controls use isolated frames. The remaining widgets use the declarative renderer.
+
+## Terraform HTTP state (PostgreSQL and private S3)
+
+Add compose.terraform.yml to Compose. Set XGPU_TF_CONFIG_FILE to a protected absolute JSON file readable by container UID 10001. Without this overlay the HTTP routes stay disabled. The JSON fields are endpoint, bucket, access, secret, key and signing. Generate key and signing independently with openssl rand -hex 32. Use a dedicated bucket and credentials limited to s3:GetObject and s3:PutObject on its objects. Back up the encryption key separately together with synchronized database and object backups. Replacing the key without re-encryption makes old versions unreadable. Keep the service on a trusted private network. Use TLS for any traffic crossing hosts.
+
+Save an environment in Infra first. For a trusted operator on the Compose host, run the following in a fresh directory with an empty HTTP backend block. Disable shell tracing. The generated file contains a one-hour credential for a single project/environment/stack. Pass it only to an isolated runner on the plugin network. Never commit it, put credentials in HCL or forward state to Core. Use a new credential for each run.
+
+~~~sh
+umask 077
+docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.tfhttp issue 42 dev network > runner.env
+~~~
+
+~~~hcl
+terraform {
+  backend "http" {}
+}
+~~~
+
+Pass runner.env via Docker --env-file, delete it after use and run terraform init followed by plan in the container. Terraform supplies the lock UUID. Disabling locking prevents writes. State v4 up to 16 MiB is accepted. A PostgreSQL transaction serializes publication, and each AES-GCM object has a unique path and conditional create. A failed transaction can leave an unreferenced encrypted object. Preserve these objects for reconciliation. The local simulation in terraform.py is independent of this backend.
+
+Infra → Terraform state shows project stacks and the 100 latest revisions through the existing cloud read scope. No raw state, credentials or recovery actions are available there. For recovery, stop runners and reconcile actual resources and any emergency local state first. Use the same operator command prefix as above with these arguments.
+
+- inspect 42 dev network shows the current serial and active fence.
+- release 42 dev network --expected 8 --source 12 closes only expired fence 12 at serial 8. Use -1 for an empty stack.
+- restore 42 dev network --expected 8 --source 4 publishes version 4 as serial 9 on an unlocked stack. This does not roll back cloud resources. Review a fresh plan before applying.
+
+Run pytest with TEST_INFRA_DSN and TEST_TF_CONFIG pointing at disposable PostgreSQL and S3 configuration for the integration test. It retains test data.
+
+## Git runner
+
+Build Dockerfile.runner with docker build -f Dockerfile.runner -t xgpu-infra-runner:local . and set XGPU_TF_RUNNER_IMAGE to this tag. Add compose.runner.yml after compose.terraform.yml. The optional worker uses an isolated Compose network and tmpfs. Set XGPU_TF_WORKER_FILE to a file containing openssl rand -hex 32 output and XGPU_TF_SOURCES_FILE to a protected JSON array. Both must be readable by group 10001, mode 0640, owned by a different user from the job UID 20002. Never commit these files. Recreate services when replacing file mounts.
+
+~~~json
+[{"project_id":42,"environment":"dev","stack":"main","repo":"https://github.com/example/infrastructure.git","branch":"main","directory":"infra/dev"}]
+~~~
+
+Each entry grants execution to exactly that repo, branch, directory and stack. Use a protected branch with trusted contributors and reviewed modules pinned to immutable revisions. Terraform providers and provisioners execute code with network access and can use environment credentials even during planning. This worker is suitable for trusted code only. An optional token field supplies a read-only GitHub token during fetch. To expose Hetzner or AWS credentials to a job, explicitly add cloud (matching the environment profile name) and credential_revision (matching a saved vault revision). Otherwise no cloud credentials are injected. The worker passes the environment definition as TF_VAR_xgpu_environment. Use an empty HTTP backend block, commit the provider lockfile and avoid symlinks or checked-in state.
+
+In Infra → Terraform choose New plan. Select plan, destroy or drift. Refresh to see the last 100 runs, their stage logs, commit, resource actions and plan digest. Raw provider logs and values are excluded. Drift runs use refresh-only and cannot be approved. Only REVIEW plans can execute, once, within 30 minutes. Use Approve and execute after reviewing the intent and changes. A new plan supersedes pending review. Apply fetches the original SHA and verifies the stored binary plan digest. The runner uses UID 20002 and Linux Landlock for Git and Terraform and exits after each job. Linux Landlock support is required. Each subprocess has a four-minute timeout.
+
+If apply fails or its result is lost, UNCERTAIN blocks the stack. Stop the worker, inspect actual resources, state and locks. When Terraform emitted errored.tfstate and the plugin received it, the encrypted rescue copy can be exported using docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.reconcile export RUN_UUID with stdout redirected into a protected file. A container crash or API outage can prevent rescue. Reconcile manually before using the same command with acknowledge in place of export. Acknowledgment only unblocks the queue. It never writes state or releases locks.
 
 ## Code layout
 
-- `handlers.py`: every manifest operation and capability as a typed handler (Pydantic input +
-  use case). The service refuses to start when the manifest and this registry disagree.
-- `app.py`: the HTTP adapter (delegation token, project scoping, domain errors -> HTTP).
+- `handlers.py`: every manifest operation and capability as a typed handler (Pydantic input, use
+  case, access policy: any / project / signed project / global). The service refuses to start when
+  the manifest and this registry disagree.
+- `app.py`: the HTTP adapter (delegation token, project and consumer-plugin scoping, the optional
+  writer allowlist, domain errors -> HTTP); `tfhttp.py` / `runs.py` add the Terraform state backend
+  and the runner API.
 - `service.py` / `domain.py`: the inventory use cases and model; `ports.py`: the Core API port and
-  adapters; `store.py`: the inventory store.
+  adapters; `store.py` / `postgres.py`: the stores; `environments.py`, `catalog.py`, `rates.py`,
+  `comparison.py`, `vault.py`: project cloud catalogs, prices and credentials.
+- `ui/`: the plugin-owned pages compiled into the manifest by `python ui/build.py`.
 - CI validates `plugin.manifest.json` with Core's own contract code from `xgpu-backend` `develop`
   (`tests/test_manifest_contract.py`; locally: `XGPU_CORE_SRC=<xgpu-backend>/application_v2`).

@@ -1,0 +1,10 @@
+services:
+  xgpu-plugin-infra:
+    environment:
+      XGPU_VAULT_KEY_FILE: /run/secrets/infra-vault-key
+    secrets:
+      - infra-vault-key
+
+secrets:
+  infra-vault-key:
+    file: ${XGPU_VAULT_KEY_FILE:?set an absolute path to the private 32-byte key}

@@ -1,7 +1,9 @@
 """FastAPI application for the out-of-process xgpu-infra plugin service (INF01, ADR A01/A03/A07).
 
-A thin HTTP adapter: it authenticates the Core delegation token, resolves the project the call acts
-in, dispatches to the handler registry (``xgpu_infra.handlers``) and maps domain errors to HTTP.
+A thin HTTP adapter: it authenticates the Core delegation token, resolves the project (and consumer
+plugin) the call acts for, dispatches to the handler registry (``xgpu_infra.handlers``) and maps
+domain errors to HTTP. The Terraform HTTP state backend and the runner's internal API are installed
+by ``tfhttp`` / ``runs``.
 """
 
 from __future__ import annotations
@@ -14,10 +16,12 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from xgpu_infra import __version__
+from xgpu_infra import __version__, runs, tfhttp
+from xgpu_infra.catalog import CatalogError
 from xgpu_infra.delegation import (
     DelegationAuthError,
     DelegationClaims,
@@ -28,8 +32,18 @@ from xgpu_infra.delegation import (
     resolve_delegation_secret,
     verify_delegation_token,
 )
-from xgpu_infra.domain import PLUGIN_ID
-from xgpu_infra.handlers import CAPABILITIES, OPERATIONS, Handler, registry_mismatches
+from xgpu_infra.domain import PLUGIN_ID, AllocationConflict, Consumer
+from xgpu_infra.environments import ProjectCloud
+from xgpu_infra.handlers import (
+    CAPABILITIES,
+    OPERATIONS,
+    AccessDenied,
+    CallContext,
+    Handler,
+    ServiceDisabled,
+    registry_mismatches,
+)
+from xgpu_infra.observability import InfraTelemetry
 from xgpu_infra.ports import (
     CoreApiError,
     CoreInventoryPort,
@@ -37,18 +51,22 @@ from xgpu_infra.ports import (
     DisabledCoreInventoryAdapter,
     FakeCoreInventoryAdapter,
     HttpCoreInventoryAdapter,
-    SqliteInventoryStore,
 )
 from xgpu_infra.quarantine import QuarantineNotConfiguredError, QuarantinePathError
+from xgpu_infra.refresh import Refresher
 from xgpu_infra.service import (
     InfraInventoryService,
-    MachineDrainingError,
     MachineOwnershipError,
     ObserveOnlyProtectionError,
 )
+from xgpu_infra.store import InventoryStore, SqliteInventoryStore
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "plugin.manifest.json"
 logger = logging.getLogger(__name__)
+
+# Consumer plugins may read the inventory allocated to them, and nothing else.
+_CONSUMER_PLUGINS = {"xgpu-harness": Consumer.HARNESS, "xgpu-artex": Consumer.ARTEX}
+_READ_SCOPES = {"infra:read", "infra:cloud-read"}
 
 
 class OperationExecuteRequest(BaseModel):
@@ -64,8 +82,8 @@ def load_manifest() -> dict[str, Any]:
 def build_core_adapter() -> CoreInventoryPort:
     """The Core API when configured; the in-memory fake only in the explicit dev mode; else disabled.
 
-    Never a silent fake: without a Core API, imports and syncs fail with 503 instead of
-    reporting success for hosts that never reached Core.
+    Never a silent fake: without a Core API, publication fails with 503 instead of reporting success
+    for hosts that never reached Core.
     """
     core_url = (os.getenv("XGPU_CORE_URL") or "").strip()
     if core_url:
@@ -73,15 +91,24 @@ def build_core_adapter() -> CoreInventoryPort:
     if is_insecure_dev_mode():
         logger.warning("XGPU_CORE_URL is not set: inventory syncs go to an in-memory fake Core (dev mode)")
         return FakeCoreInventoryAdapter()
-    logger.warning("XGPU_CORE_URL is not set: host import and inventory sync are disabled")
+    logger.warning("XGPU_CORE_URL is not set: publishing hosts to Core is disabled")
     return DisabledCoreInventoryAdapter()
 
 
-def build_default_service() -> InfraInventoryService:
+def build_store() -> InventoryStore:
+    """PostgreSQL (``XGPU_INFRA_DSN``: inventory, catalogs, Terraform state and runs), else SQLite."""
+    if dsn := (os.getenv("XGPU_INFRA_DSN") or "").strip():
+        from xgpu_infra.postgres import PostgresInventoryStore
+
+        return PostgresInventoryStore(dsn)
     db_path = (os.getenv("XGPU_INFRA_DB") or "").strip()
     if not db_path:
-        logger.warning("XGPU_INFRA_DB is not set: the inventory lives in memory and is lost on restart")
-    return InfraInventoryService(store=SqliteInventoryStore(db_path or ":memory:"), core=build_core_adapter())
+        logger.warning("Neither XGPU_INFRA_DSN nor XGPU_INFRA_DB is set: the inventory is lost on restart")
+    return SqliteInventoryStore(db_path or ":memory:")
+
+
+def build_default_service() -> InfraInventoryService:
+    return InfraInventoryService(store=build_store(), core=build_core_adapter())
 
 
 def _optional_int(value: Any, field: str) -> int | None:
@@ -104,6 +131,16 @@ def _scoped_project_id(claims: DelegationClaims | None, requested: int | None) -
     return requested
 
 
+def _consumer_of(claims: DelegationClaims | None, required_scopes: tuple[str, ...]) -> Consumer | None:
+    """The consumer plugin calling on its own behalf; only project-scoped inventory reads are allowed."""
+    if claims is None or not claims.caller_plugin_id:
+        return None
+    consumer = _CONSUMER_PLUGINS.get(claims.caller_plugin_id)
+    if consumer is None or claims.project_id is None or tuple(required_scopes) != ("infra:read",):
+        raise HTTPException(status_code=403, detail="Project-scoped inventory read required")
+    return consumer
+
+
 @contextmanager
 def _domain_errors_as_http() -> Iterator[None]:
     """One mapping of domain errors to HTTP statuses for operations and capabilities alike."""
@@ -111,13 +148,17 @@ def _domain_errors_as_http() -> Iterator[None]:
         yield
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (ObserveOnlyProtectionError, MachineOwnershipError, MachineDrainingError) as exc:
+    except AccessDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ObserveOnlyProtectionError, MachineOwnershipError, AllocationConflict) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except CoreApiError as exc:
         # Core's own refusals (403/404/409/422) reach the caller as they are; anything else is a bad gateway
         status = exc.status_code if 400 <= exc.status_code < 500 else 502
         raise HTTPException(status_code=status, detail=str(exc)) from exc
-    except (QuarantineNotConfiguredError, CoreSyncUnavailableError) as exc:
+    except (CatalogError, httpx.HTTPError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc) or "Upstream provider unavailable") from exc
+    except (QuarantineNotConfiguredError, CoreSyncUnavailableError, ServiceDisabled) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (ValueError, QuarantinePathError) as exc:  # pydantic's ValidationError included
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -141,16 +182,30 @@ def create_app(
     if mismatches:
         raise RuntimeError("plugin.manifest.json and the handler registry disagree: " + "; ".join(mismatches))
 
+    svc = service or build_default_service()
+    cloud = ProjectCloud(svc.store)
+    telemetry = InfraTelemetry()
+
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
         require_delegation_secret_on_startup(delegation_secret)
-        yield
+        telemetry.start()
+        refresher = Refresher(cloud)
+        if os.getenv("XGPU_CLOUD_AUTO_REFRESH") == "1":
+            refresher.start()
+        try:
+            yield
+        finally:
+            refresher.close()
+            telemetry.shutdown()
 
     app = FastAPI(title=PLUGIN_ID, version=__version__, lifespan=_lifespan)
-    svc = service or build_default_service()
+    telemetry.install(app)
     op_scopes = _scopes_by_name(manifest_doc.get("operations", []))
     cap_scopes = _scopes_by_name(manifest_doc.get("capabilities", []))
     app.state.infra_service = svc
+    tfhttp.install(app, svc.store)
+    runs.install(app, svc.store)
 
     def _enforce_delegation(
         authorization: str | None,
@@ -168,7 +223,7 @@ def create_app(
         if not token:
             raise HTTPException(status_code=401, detail="Missing Bearer delegation token")
         try:
-            return verify_delegation_token(
+            claims = verify_delegation_token(
                 token,
                 secret=secret,
                 expected_audience=manifest_doc["id"],
@@ -177,6 +232,11 @@ def create_app(
             )
         except DelegationAuthError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        # optional allowlist of the people who may change infrastructure (reads stay open)
+        writers = (os.getenv("XGPU_INFRA_WRITERS") or "").split()
+        if writers and set(required_scopes) - _READ_SCOPES and claims.actor_id not in writers:
+            raise HTTPException(status_code=403, detail="Infra operator required")
+        return claims
 
     def _run(
         handler: Handler | None,
@@ -184,14 +244,25 @@ def create_app(
         scopes: Mapping[str, tuple[str, ...]],
         authorization: str | None,
         inp: dict[str, Any],
+        request: Request,
     ) -> tuple[Handler, Any]:
         """Authenticate (before anything else, unknown names included), then run the handler."""
         requested = _optional_int(inp.get("project_id"), "project_id")
-        claims = _enforce_delegation(authorization, required_scopes=scopes.get(name, ()), project_id=requested)
+        required = scopes.get(name, ())
+        claims = _enforce_delegation(authorization, required_scopes=required, project_id=requested)
         if handler is None:
             raise HTTPException(status_code=404, detail=f"Unknown operation or capability: {name}")
+        ctx = CallContext(
+            svc=svc,
+            cloud=cloud,
+            project_id=_scoped_project_id(claims, requested),
+            consumer=_consumer_of(claims, required),
+            signed=claims is not None,
+        )
+        request.state.infra_operation = name  # labels the request's telemetry
+        request.state.infra_project = ctx.project_id
         with _domain_errors_as_http():
-            return handler, handler(svc, inp, _scoped_project_id(claims, requested))
+            return handler, handler(ctx, inp)
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -209,10 +280,12 @@ def create_app(
     @app.post("/operations/execute")
     def execute_operation(
         body: OperationExecuteRequest,
+        request: Request,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         name = body.operation_name
-        handler, output = _run(OPERATIONS.get(name), name, op_scopes, authorization, body.input or {})
+        request.state.infra_id = body.operation_id
+        handler, output = _run(OPERATIONS.get(name), name, op_scopes, authorization, body.input or {}, request)
         return {
             "status": "SUCCEEDED",
             "progress": 1.0,
@@ -223,10 +296,13 @@ def create_app(
     @app.post("/capabilities/{capability_name}")
     def invoke_capability(
         capability_name: str,
+        request: Request,
         payload: dict[str, Any] | None = None,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        _, output = _run(CAPABILITIES.get(capability_name), capability_name, cap_scopes, authorization, payload or {})
+        _, output = _run(
+            CAPABILITIES.get(capability_name), capability_name, cap_scopes, authorization, payload or {}, request
+        )
         return output
 
     return app

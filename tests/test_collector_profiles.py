@@ -33,7 +33,7 @@ def test_obs01_vm_gpu_collector_profile_has_dcgm_multiline_and_bounded_buffer():
     )
     assert resp.status_code == 200, resp.text
     profile = resp.json()["output"]
-    assert profile["profile_version"] == "1.0.0"
+    assert profile["profile_version"] == "1.1.0"
     assert profile["metric_capabilities"]["gpu"] == "supported"
     assert profile["deployment"]["kind"] == "systemd-unit"
 
@@ -71,3 +71,31 @@ def test_obs01_cpu_only_k8s_profile_marks_gpu_unsupported_and_uses_daemonset():
     # No duplicate receivers
     m_rec = profile["otel_config"]["service"]["pipelines"]["metrics"]["receivers"]
     assert len(m_rec) == len(set(m_rec))
+
+
+def test_authenticated_profiles_bind_to_host_or_node():
+    import json
+
+    import pytest
+
+    from xgpu_infra.collectors import (
+        CollectorProfileRequest,
+        TargetKind,
+        render_collector_profile,
+    )
+
+    for kind in (TargetKind.VM, TargetKind.KUBERNETES):
+        req = CollectorProfileRequest(kind, "lab", "https://gateway", bearer_auth=True, has_nvidia_gpu=True,
+                                      server_id=42 if kind == TargetKind.VM else None)
+        result = render_collector_profile(req)
+        config = result["otel_config"]
+        assert config["exporters"]["otlphttp/gateway"]["headers"]["Authorization"] == "Bearer ${env:XGPU_OTLP_TOKEN}"
+        if kind == TargetKind.VM:
+            assert any(a["key"] == "xgpu.server_id" and a["value"] == "42"
+                       for a in config["processors"]["resource"]["attributes"])
+        else:
+            assert json.loads(result["config_map"]["data"]["config.yaml"]) == config
+            assert "${env:K8S_NODE_IP}:9400" in str(config)
+            assert "xgpu-otel-auth" in str(result["deployment"])
+    with pytest.raises(ValueError, match="HTTPS"):
+        render_collector_profile(CollectorProfileRequest(TargetKind.VM, "lab", "http://gateway", bearer_auth=True))

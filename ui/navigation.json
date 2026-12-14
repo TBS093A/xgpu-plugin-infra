@@ -1,0 +1,21 @@
+{
+  "accent": "#8e44d6",
+  "icon": "fa-server",
+  "sections": [
+    {
+      "label": "Infrastructure",
+      "pages": [
+        "settings",
+        "prices",
+        "cloud",
+        "capacity",
+        "environments",
+        "terraform",
+        "machines",
+        "project-machines",
+        "sites",
+        "tooling"
+      ]
+    }
+  ]
+}

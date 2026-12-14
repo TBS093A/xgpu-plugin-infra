@@ -1,0 +1,48 @@
+{
+  "id": "project-machines",
+  "label": "Project machines",
+  "icon": "fa-layer-group",
+  "lead": "Add hosts to a Core project here. Use Machines to change assignments. Harness and Artex can only discover their own hosts in the selected project.",
+  "layout": [
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Project inventory",
+        "operation": "infra.list_machines",
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "external_uid",
+        "columns": [
+          {
+            "key": "name"
+          },
+          {
+            "key": "site"
+          },
+          {
+            "key": "consumer",
+            "format": "badge"
+          },
+          {
+            "key": "online",
+            "format": "bool"
+          },
+          {
+            "key": "management_mode"
+          }
+        ],
+        "actions": [
+          {
+            "operation": "infra.import_host",
+            "label": "Add project host",
+            "form": true,
+            "icon": "fa-plus"
+          }
+        ],
+        "empty": "No machines in this project."
+      }
+    }
+  ]
+}

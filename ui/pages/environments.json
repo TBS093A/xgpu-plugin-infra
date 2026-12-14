@@ -1,0 +1,127 @@
+{
+  "id": "environments",
+  "label": "Environments",
+  "icon": "fa-layer-group",
+  "lead": "Plan a VPS fleet or a Kubespray cluster from the project catalog. Saved compute rates only. Public rates assume 730 h/month. Excludes unpriced resources, tax, storage and network.",
+  "layout": [
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Estimated monthly compute cost by currency",
+        "operation": "infra.estimate_costs",
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "currency",
+        "columns": [
+          {
+            "key": "currency"
+          },
+          {
+            "key": "environments"
+          },
+          {
+            "key": "nodes"
+          },
+          {
+            "key": "monthly_net",
+            "label": "Monthly net"
+          }
+        ],
+        "empty": "Save an environment to estimate compute costs.",
+        "row_actions": [],
+        "actions": []
+      }
+    },
+    {
+      "type": "operation_table",
+      "props": {
+        "title": "Project environments",
+        "operation": "infra.list_environments",
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "items": "items",
+        "row_key": "name",
+        "columns": [
+          {
+            "key": "currency"
+          },
+          {
+            "key": "monthly_net",
+            "label": "Saved monthly"
+          },
+          {
+            "key": "current_monthly",
+            "label": "Current monthly"
+          },
+          {
+            "key": "checked_at",
+            "label": "Price checked",
+            "format": "ago"
+          },
+          {
+            "key": "name"
+          },
+          {
+            "key": "kind",
+            "format": "badge"
+          },
+          {
+            "key": "profile"
+          },
+          {
+            "key": "location"
+          },
+          {
+            "key": "consumer"
+          },
+          {
+            "key": "nodes"
+          },
+          {
+            "key": "vcpus",
+            "label": "vCPUs"
+          },
+          {
+            "key": "ram_mib",
+            "label": "RAM MiB"
+          },
+          {
+            "key": "revision",
+            "label": "Rev."
+          }
+        ],
+        "empty": "Choose a server type in Cloud catalog to create your first environment.",
+        "row_actions": [
+          {
+            "operation": "infra.save_environment",
+            "label": "Edit",
+            "form": true,
+            "input": {
+              "profile": "{{row.profile}}",
+              "name": "{{row.name}}",
+              "kind": "{{row.kind}}",
+              "consumer": "{{row.consumer}}",
+              "sku": "{{row.sku}}",
+              "count": "{{row.count}}",
+              "image": "{{row.image}}",
+              "control_plane_sku": "{{row.control_plane_sku}}",
+              "control_plane_count": "{{row.control_plane_count}}",
+              "revision": "{{row.revision}}"
+            }
+          }
+        ],
+        "actions": [
+          {
+            "operation": "infra.save_environment",
+            "label": "New environment",
+            "form": true,
+            "input": {}
+          }
+        ]
+      }
+    }
+  ]
+}
