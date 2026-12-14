@@ -169,7 +169,9 @@ jobs:
           set -uo pipefail
           rc=0
           {
-            docker build -t plugin:ci . \
+            docker build -f Dockerfile.runner -t infra-runner:ci . \
+              && docker run --rm --network none --read-only --cap-drop ALL infra-runner:ci sh -ec 'test "$(id -u)" = 20002 && terraform version && git --version && setpriv --help | grep landlock-access' \
+              && docker build -t plugin:ci . \
               && docker run -d --name plugin-ci -p 8000:8000 \
                    -e XGPU_DELEGATION_SECRET=ci-delegation-placeholder-000000000000 \
                    -e XGPU_ARTEX_EMITTER_SECRET=ci-emitter-placeholder-0000000000000 plugin:ci \
@@ -246,4 +248,3 @@ jobs:
             if [ "$r" != "success" ]; then echo "::error::PRE-MERGE gate failed - do not merge"; exit 1; fi
           done
           echo "PRE-MERGE gate passed"
-

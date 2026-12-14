@@ -1,0 +1,32 @@
+services:
+  xgpu-plugin-infra:
+    networks:
+      default: {}
+      tf_jobs: {}
+    environment:
+      XGPU_TF_SOURCES: /run/secrets/tf_sources
+      XGPU_TF_WORKER_KEY: /run/secrets/tf_worker
+    secrets:
+      - tf_worker
+      - tf_sources
+  infra-runner:
+    image: ${XGPU_TF_RUNNER_IMAGE:?Build Dockerfile.runner first}
+    restart: unless-stopped
+    networks: [tf_jobs]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 128
+    tmpfs:
+      - /work:rw,exec,nosuid,nodev,size=512m,uid=20002,gid=20002,mode=0700
+    secrets:
+      - tf_worker
+networks:
+  tf_jobs: {}
+secrets:
+  tf_worker:
+    file: ${XGPU_TF_WORKER_FILE:?Provide queue secret}
+  tf_sources:
+    file: ${XGPU_TF_SOURCES_FILE:?Provide trusted sources}

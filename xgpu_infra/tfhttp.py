@@ -24,8 +24,10 @@ def signature(key, target, runner):
     return hmac.digest(key, message.encode(), "sha256").hex()
 
 
-def issue(key, target, ttl=3600):
+def issue(key, target, ttl=3600, readonly=False):
     runner = f"{int(time.time()) + ttl}-{secrets.token_hex(16)}"
+    if readonly:
+        runner += '-read'
     return runner, signature(key, target, runner)
 
 
@@ -62,6 +64,8 @@ def install(app, store):
         ):
             raise HTTPException(403)
         method = request.method
+        if method == "POST" and auth.username.endswith("-read"):
+            raise HTTPException(403)
         raw = bytearray()
         async for part in request.stream():
             if len(raw) + len(part) > (LIMIT if method == "POST" else 16384):

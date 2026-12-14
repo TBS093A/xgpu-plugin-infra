@@ -13,7 +13,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from xgpu_infra import __version__, tfhttp, tfstate
+from xgpu_infra import __version__, runs, tfhttp, tfstate
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
@@ -143,6 +143,7 @@ def create_app(
     }
     app.state.infra_service = svc
     tfhttp.install(app, svc.store)
+    runs.install(app, svc.store)
     cloud = ProjectCloud(svc.store)
 
     @app.exception_handler(AllocationConflict)
@@ -244,6 +245,11 @@ def create_app(
                 except ValidationError as exc:
                     raise HTTPException(status_code=422, detail="Invalid comparison filters") from exc
                 return {"status": "SUCCEEDED", "progress": 1.0, "output": result}
+            if op in runs.OPS:
+                if not pid or pid < 1 or consumer is not None or not op_scopes.get(op) or not resolve_delegation_secret(delegation_secret):
+                    raise HTTPException(403, "Signed project delegation required")
+                output = runs.operation(svc.store, op, pid, inp)
+                return {"status": "SUCCEEDED", "progress": 1.0, "output": output}
             if op in {"infra.list_states", "infra.state_history"}:
                 if not pid or pid < 1 or consumer is not None:
                     raise HTTPException(403, "Choose a Core project")

@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-infra",
   "name": "XGPU Infrastructure Plugin",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "infra",
@@ -999,6 +999,113 @@
           }
         }
       }
+    },
+    {
+      "name": "infra.tf_plan",
+      "summary": "Queue a reviewed Git source for Terraform planning",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": false,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "stack": {
+            "type": "string",
+            "default": "main"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string",
+            "default": "main"
+          },
+          "directory": {
+            "type": "string",
+            "default": "."
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "destroy",
+              "drift"
+            ],
+            "default": "plan"
+          }
+        },
+        "required": [
+          "environment",
+          "stack",
+          "repo",
+          "branch",
+          "directory",
+          "intent"
+        ]
+      }
+    },
+    {
+      "name": "infra.tf_approve",
+      "summary": "Execute the reviewed Terraform plan including any deletions",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": false,
+      "required_scopes": [
+        "infra:cloud-write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "destroy",
+              "drift"
+            ],
+            "default": "plan"
+          }
+        },
+        "required": [
+          "id",
+          "digest",
+          "intent"
+        ]
+      }
+    },
+    {
+      "name": "infra.tf_runs",
+      "summary": "View the latest 100 Terraform runs for this project",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": [
+        "infra:cloud-read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array"
+          }
+        }
+      }
     }
   ],
   "ui": {
@@ -1667,10 +1774,97 @@
           },
           {
             "id": "terraform",
-            "label": "Terraform state",
+            "label": "Terraform",
             "icon": "fa-database",
-            "lead": "Private state per environment and stack. Check expired locks before recovery.",
+            "lead": "Review the commit and changes before approval. Destroy plans delete resources. Drift checks are read only. Refresh to see progress.",
             "layout": [
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Terraform runs",
+                  "operation": "infra.tf_runs",
+                  "input": {
+                    "project_id": "{{project_id}}"
+                  },
+                  "items": "items",
+                  "row_key": "id",
+                  "columns": [
+                    {
+                      "key": "created"
+                    },
+                    {
+                      "key": "environment"
+                    },
+                    {
+                      "key": "stack"
+                    },
+                    {
+                      "key": "intent"
+                    },
+                    {
+                      "key": "status"
+                    },
+                    {
+                      "key": "preview"
+                    },
+                    {
+                      "key": "events"
+                    },
+                    {
+                      "key": "repo"
+                    },
+                    {
+                      "key": "branch"
+                    },
+                    {
+                      "key": "directory"
+                    },
+                    {
+                      "key": "sha"
+                    },
+                    {
+                      "key": "digest"
+                    },
+                    {
+                      "key": "expires"
+                    }
+                  ],
+                  "empty": "Queue a plan for a trusted Git source.",
+                  "actions": [
+                    {
+                      "operation": "infra.tf_plan",
+                      "label": "New plan",
+                      "form": true,
+                      "input": {}
+                    }
+                  ],
+                  "row_actions": [
+                    {
+                      "operation": "infra.tf_plan",
+                      "label": "Run again",
+                      "form": true,
+                      "input": {
+                        "environment": "{{row.environment}}",
+                        "stack": "{{row.stack}}",
+                        "repo": "{{row.repo}}",
+                        "branch": "{{row.branch}}",
+                        "directory": "{{row.directory}}",
+                        "intent": "{{row.intent}}"
+                      }
+                    },
+                    {
+                      "operation": "infra.tf_approve",
+                      "label": "Approve and execute",
+                      "confirm": "Execute this saved plan, including all listed deletions? Only REVIEW plans can run.",
+                      "input": {
+                        "id": "{{row.id}}",
+                        "digest": "{{row.digest}}",
+                        "intent": "{{row.intent}}"
+                      }
+                    }
+                  ]
+                }
+              },
               {
                 "type": "operation_table",
                 "props": {

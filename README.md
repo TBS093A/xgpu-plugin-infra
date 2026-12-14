@@ -135,3 +135,17 @@ Infra → Terraform state shows project stacks and the 100 latest revisions thro
 - restore 42 dev network --expected 8 --source 4 publishes version 4 as serial 9 on an unlocked stack. This does not roll back cloud resources. Review a fresh plan before applying.
 
 Run pytest with TEST_INFRA_DSN and TEST_TF_CONFIG pointing at disposable PostgreSQL and S3 configuration for the integration test. It retains test data.
+
+## Git runner
+
+Build Dockerfile.runner with docker build -f Dockerfile.runner -t xgpu-infra-runner:local . and set XGPU_TF_RUNNER_IMAGE to this tag. Add compose.runner.yml after compose.terraform.yml. The optional worker uses an isolated Compose network and tmpfs. Set XGPU_TF_WORKER_FILE to a file containing openssl rand -hex 32 output and XGPU_TF_SOURCES_FILE to a protected JSON array. Both must be readable by group 10001, mode 0640, owned by a different user from the job UID 20002. Never commit these files. Recreate services when replacing file mounts.
+
+~~~json
+[{"project_id":42,"environment":"dev","stack":"main","repo":"https://github.com/example/infrastructure.git","branch":"main","directory":"infra/dev"}]
+~~~
+
+Each entry grants execution to exactly that repo, branch, directory and stack. Use a protected branch with trusted contributors and reviewed modules pinned to immutable revisions. Terraform providers and provisioners execute code with network access and can use environment credentials even during planning. This worker is suitable for trusted code only. An optional token field supplies a read-only GitHub token during fetch. To expose Hetzner or AWS credentials to a job, explicitly add cloud (matching the environment profile name) and credential_revision (matching a saved vault revision). Otherwise no cloud credentials are injected. The worker passes the environment definition as TF_VAR_xgpu_environment. Use an empty HTTP backend block, commit the provider lockfile and avoid symlinks or checked-in state.
+
+In Infra → Terraform choose New plan. Select plan, destroy or drift. Refresh to see the last 100 runs, their stage logs, commit, resource actions and plan digest. Raw provider logs and values are excluded. Drift runs use refresh-only and cannot be approved. Only REVIEW plans can execute, once, within 30 minutes. Use Approve and execute after reviewing the intent and changes. A new plan supersedes pending review. Apply fetches the original SHA and verifies the stored binary plan digest. The runner uses UID 20002 and Linux Landlock for Git and Terraform and exits after each job. Linux Landlock support is required. Each subprocess has a four-minute timeout.
+
+If apply fails or its result is lost, UNCERTAIN blocks the stack. Stop the worker, inspect actual resources, state and locks. When Terraform emitted errored.tfstate and the plugin received it, the encrypted rescue copy can be exported using docker compose exec -T xgpu-plugin-infra python -m xgpu_infra.reconcile export RUN_UUID with stdout redirected into a protected file. A container crash or API outage can prevent rescue. Reconcile manually before using the same command with acknowledge in place of export. Acknowledgment only unblocks the queue. It never writes state or releases locks.
