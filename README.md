@@ -23,7 +23,10 @@ Out-of-process infrastructure integration plugin for **XGPU** (ADR A01, A05, A07
 ## Core sync (never a silent fake)
 
 - `XGPU_CORE_URL` + `XGPU_CORE_TOKEN` (both required together): imports and syncs go to Core's
-  `POST /compute/v1/import-host`.
+  `POST /compute/v1/import-host`. The token is a project service-account token holding
+  `servers:write` **and** `infra:import`, and the plugin must be installed and enabled in Core:
+  Core accepts `external_plugin_id: xgpu-infra` only from such a credential, and a re-import only
+  refreshes hosts of the token's own project.
 - Without `XGPU_CORE_URL`, `infra.import_host` / `infra.sync_inventory` answer `503` instead of
   reporting hosts that never reached Core; the in-memory fake Core is used only in the explicit
   insecure dev mode. `GET /health` reports which one is active as `core_sync`
