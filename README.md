@@ -503,3 +503,16 @@ revision and connection. Full setup reruns configuration. Skip bootstrap
 requires the same template bundle. Both wait for SSH and enroll the new host
 with fresh credentials. An image is used at creation only. Changing the
 image field on a running VPS does not replace its root disk.
+
+### Terraform status in Overview
+
+Each stack shows its latest state serial and managed resource count. Data sources
+and outputs alone do not count as a deployment. Bundled templates also compare
+the recorded node count to the definition. A missing or unreadable state is
+distinct from a known empty state. The diagram still shows the intended design.
+
+Use **Check drift** for a read-only refresh. **Cloud matches state** covers
+provider observations only. **In sync** additionally requires a normal plan
+with no changes for the current definition. Overview shows the observation
+time, asks for a recheck after one hour and discards checks predating a new
+state version. Opening Overview does not issue cloud API calls to check drift.

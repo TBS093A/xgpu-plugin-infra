@@ -13,7 +13,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 from psycopg.rows import dict_row
 
-from xgpu_infra import designer, resource_graph, runs, templates
+from xgpu_infra import deployment, designer, resource_graph, runs, templates
 from xgpu_infra.catalog import aws_client
 from xgpu_infra.environments import Environment, save_definition
 
@@ -110,6 +110,7 @@ def sources(pid):
 def snapshot(ctx, _):
     pid = ctx.project_id
     envs = ctx.cloud.environments(pid)
+    deployment.annotate(ctx.svc.store, pid, envs)
     store = ctx.svc.store
     return {
         "environments": envs,
