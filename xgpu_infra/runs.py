@@ -110,6 +110,8 @@ def source(row):
 def template_policy(store, db, row, definition):
     """What a template run is pinned to: the bundle, the template, the credentials and the stage plan."""
     template = templates.for_environment(definition, row["template"])
+    if row.get("intent") == "plan":
+        templates.validate_bootstrap(definition)
     revision = Vault(store).records(row["project_id"])[definition["profile"]][0]
     policy = {
         "template": template.id,
@@ -444,9 +446,9 @@ def outputs(svc, data):
         destroyed = row["intent"] == "destroy"
         cluster = "kubespray" in pinned["stages"]
         try:
-            built = provisioned.Outputs.model_validate(data)
-            # A pending resize already changed desired capacity. Maintenance targets the current stack.
-            built.check(definition, destroyed=destroyed, maintenance=row["intent"] in cluster_ops.NODE_ACTIONS)
+            built = provisioned.checked_outputs(
+                data, definition, destroyed=destroyed, maintenance=row["intent"] in cluster_ops.NODE_ACTIONS
+            )
             if row["intent"] in MAINTENANCE:
                 return cluster_ops.operation(definition, built, pinned)
             if cluster and built.inventory:

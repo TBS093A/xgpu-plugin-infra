@@ -15,6 +15,7 @@ from xgpu_infra.comparison import Comparison
 from xgpu_infra.designer import Design, check_worker_subnet
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.group_profiles import GROUP_BASE
+from xgpu_infra.templates import disk_issue
 from xgpu_infra.vault import Vault
 
 
@@ -310,6 +311,7 @@ class ProjectCloud:
                     {
                         **meta,
                         **row,
+                        "bootstrap_issue": disk_issue(meta["provider"], row.get("disk_gb")),
                         "key": f"{meta['profile']}/{row['sku']}",
                         "freshness": ("Stale" if meta["status"] == "Stale" or (
                             row.get("rate_as_of") and expired(row["rate_as_of"], RATE_SECONDS * 2)

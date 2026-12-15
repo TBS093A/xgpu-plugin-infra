@@ -221,3 +221,24 @@ def test_unassigned_environment_hosts_are_recorded_but_not_allocated():
 def test_bundled_templates_match_the_json_contract():
     for manifest in (templates.ROOT / "terraform").glob("*/template.json"):
         assert json.loads(manifest.read_text())["id"] == manifest.parent.name
+
+
+def test_empty_terraform_outputs_retire_hosts_only_on_destroy():
+    svc = InfraInventoryService(store=SqliteInventoryStore(":memory:"), core=FakeCoreInventoryAdapter())
+    provisioned.reconcile(svc, CLUSTER, provisioned.Outputs.model_validate(BUILT))
+    empty = worker.inventory_contract({})
+    with pytest.raises(ValueError):
+        provisioned.checked_outputs(empty, CLUSTER, destroyed=False)
+    with pytest.raises(ValueError):
+        provisioned.checked_outputs({**empty, "inventory": BUILT["inventory"]}, CLUSTER, destroyed=True)
+    built = provisioned.checked_outputs(empty, CLUSTER, destroyed=True)
+    provisioned.reconcile(svc, CLUSTER, built)
+    assert not svc.list_machines(project_id=7)
+
+
+def test_bootstrap_disk_check_applies_to_hetzner_root_disks_only():
+    small = {"type": {"sku": "cpx02", "disk_gb": 20}}
+    with pytest.raises(ValueError, match="cpx02.*30 GiB"):
+        templates.validate_bootstrap({**CLUSTER, "pools": [*CLUSTER["pools"], small]})
+    assert not templates.disk_issue("hetzner", 40)
+    assert not templates.disk_issue("aws", 20)
