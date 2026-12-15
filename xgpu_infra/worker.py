@@ -192,6 +192,65 @@ def take_snapshot(client, node, run, record, log):
         raise
 
 
+def transfer_command(mode):
+    # The boot disk remains provider-native. Never unpack an archive as root on a running target.
+    if mode == "deep":
+        return ("tar --one-file-system --numeric-owner --acls --xattrs --sparse "
+                "--exclude=./proc --exclude=./sys --exclude=./dev --exclude=./run "
+                "--exclude=./etc/xgpu-agent --exclude=./var/lib/xgpu-migration -cpf - .")
+    if mode == "medium":
+        return ("find usr/bin usr/sbin usr/local/bin usr/local/sbin usr/lib usr/lib64 opt "
+                "-xdev -type f \\( -perm /111 -o -name '*.so*' \\) -print0 | "
+                "tar --numeric-owner --null --no-recursion -cpf - -T -")
+    raise ValueError("Invalid transfer mode")
+
+
+def transfer(job, inventory, log):
+    import ipaddress
+    import shlex
+
+    spec = job["migration"]
+    hosts = inventory["all"]["hosts"]
+    if len(hosts) != 1:
+        raise ValueError("Expected one target")
+    dest = next(iter(hosts.values()))["ansible_host"]
+    key = ROOT / "source_key"
+    key.write_text(job["source_key"])
+    key.chmod(0o600)
+
+    def remote(user, address, identity, code):
+        if user not in ("root", "ubuntu") or not ipaddress.ip_address(address).is_global:
+            raise ValueError("Migration requires public VPS addresses")
+        return ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "UserKnownHostsFile=/work/known_hosts", "-o", "ConnectTimeout=15",
+                "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
+                "-i", str(identity), f"{user}@{address}", "sudo -n bash -euo pipefail -c " + shlex.quote(code)]
+
+    if not re.fullmatch(r"[a-f0-9-]{36}", job["id"]) or dest == spec["address"]:
+        raise ValueError("Unsafe transfer destination")
+    folder = "/var/lib/xgpu-migration/" + job["id"]
+    def target(cmd):
+        return remote(job["target_user"], dest, ROOT / "id_ed25519", cmd)
+    source = remote(spec["user"], spec["address"], key, "cd / && " + transfer_command(spec["mode"]))
+    try:
+        # Keep payloads off runner storage and logs. A failed transfer remains a partial archive.
+        with subprocess.Popen(source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as reader:
+            try:
+                write = f"umask 077; mkdir -p {folder}; cd {folder}; cat > payload.part; sha256sum payload.part"
+                digest = subprocess.check_output(target(write), stdin=reader.stdout, timeout=3600).split()[0].decode()
+                if reader.wait(timeout=30) or not re.fullmatch("[a-f0-9]{64}", digest):
+                    raise ValueError("Source archive incomplete. Destination not promoted.")
+            finally:
+                if reader.poll() is None:
+                    reader.kill()
+        verify = (f"cd {folder}; echo '{digest}  payload.part' | sha256sum -c - >/dev/null; "
+                  "tar -tf payload.part >/dev/null; mv payload.part payload.tar")
+        subprocess.run(target(verify), check=True, timeout=900)
+        log.write(f"Staged {spec['mode']} archive at {folder}/payload.tar. Verify applications before cutover.")
+    finally:
+        key.unlink(missing_ok=True)
+
+
 class Job:
     def __init__(self, job, result, log):
         self.job, self.result, self.log = job, result, log
@@ -321,6 +380,13 @@ class Job:
         doc = json.loads(self.capture("terraform", "show", "-json", str(saved)))
         choice = self.job.get("checkpoint")
         notice = ""
+        if self.job.get("migration"):
+            move = self.job["migration"]
+            if any("delete" in change["change"]["actions"] for change in doc["resource_changes"]):
+                raise ValueError("A migration may not replace or delete resources")
+            notice = f"Migration from {move['source']} ({move['mode']}). Source retained. "
+            if move["mode"] != "infrastructure":
+                notice += "Private data transfer to a staged archive. No automatic application cutover. "
         if choice == "save":
             snapshot_target(doc, self.job["snapshot_host"])
             notice = "Stop VPS and retain a NEW billable disk snapshot before deletion. "
@@ -431,6 +497,9 @@ class Job:
             self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "gpu.yml"),
                         extra=ansible, timeout=TIMEOUTS["ansible"])
 
+        if self.job.get("source_key"):
+            self.phase("TRANSFER")
+            transfer(self.job, plan["inventory"], self.log)
         if plan.get("agent"):
             self.phase("AGENT")
             self.enroll(rpc, plan, inventory, ansible)
@@ -551,7 +620,7 @@ def main():
         time.sleep(5)
     os.umask(0o077)
     result = {"id": job["id"], "lease": job["lease"], "phase": "CHECKOUT"}
-    secrets = [*job["env"].values(), job.get("token") or "", job.get("ssh_private_key") or ""]
+    secrets = [*job["env"].values(), job.get("token") or "", job.get("ssh_private_key") or "", job.get("source_key") or ""]
     redact = redactor([*secrets, *(base64.b64encode(s.encode()).decode() for s in secrets if s)])
     log = Log(lambda lines: rpc("log", {"id": job["id"], "lease": job["lease"], "lines": lines}), redact)
     try:

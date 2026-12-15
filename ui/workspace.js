@@ -841,6 +841,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         html +=
           '<footer><div class="row">' +
           btn('edit', 'Edit & plan', 'primary') +
+          (t ? btn('migrate', 'Migrate') : '') +
           (t ? btn('editDesign', 'Designer') : '') +
           btn('drift', 'Check drift') +
           (t && d.kind === 'kubespray' && machines.length
@@ -956,7 +957,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     } else renderWizard();
   }
   function renderWizard() {
-    header(draft.revision ? 'Edit ' + draft.name : 'New infrastructure', btn('back', 'Overview'));
+    header(draft.migration_mode ? 'Migration · ' + draft.migration_mode + ' · from ' + draft.migration_source :
+      draft.revision ? 'Edit ' + draft.name : 'New infrastructure', btn('back', 'Overview'));
     let html =
       '<nav>' +
       (source?.repo ? ['Structure', 'Instances', 'Review'] : ['Structure', 'Instances', 'Designer', 'Review'])
@@ -973,7 +975,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         .join('') +
       '</nav>';
     if (step === 0) {
-      const cards = templates.map((t, i) => btn('template', t.name, source === t ? 'active' : '', i)).join('');
+      const cards = draft.migration_mode ? tag(source.name) : templates.map((t, i) => btn('template', t.name, source === t ? 'active' : '', i)).join('');
       html +=
         '<section><h3>Template library</h3><div class="grid">' +
         cards +
@@ -1224,6 +1226,44 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     step = 1;
     renderWizard();
   }
+  function migrate() {
+    const { d } = current();
+    const targets = templates.filter((t) => t.provider !== d.provider && t.kind === d.kind);
+    const files = d.kind === 'vps' && d.nodes === 1;
+    header('Migrate · ' + d.name, btn('back', 'Overview'));
+    show('<section><h3>New environment in the same project</h3>' +
+      '<p>The source stays online. Review target pricing, network and instance sizes before provisioning.</p>' +
+      pick('moveProvider', 'Target provider', targets.map((t) => [t.id, t.provider.toUpperCase()]), targets[0]?.id) +
+      '<h3>Infrastructure only</h3><p>Rebuild the pools and workload assignments on a clean OS. No source files.</p>' +
+      (targets.length ? btn('moveDraft', 'Recreate infrastructure', 'primary', 'infrastructure') : 'No matching target template.') +
+      '<h3>Medium · binaries</h3><p>Stage installed executables and shared libraries for compatibility checks.</p>' +
+      (files && targets.length ? btn('moveDraft', 'Prepare binary transfer', '', 'medium') : 'Requires a single VPS.') +
+      '<h3>Deep · root filesystem</h3><p>Stage files and binaries from the root filesystem. Excludes virtual filesystems, attached disks and agent credentials. Stop writes before transfer.</p>' +
+      (files && targets.length ? btn('moveDraft', 'Prepare filesystem transfer', '', 'deep') : 'Requires a single VPS.') +
+      '<p class="notice">Transfers require operator approval. Archives may contain credentials. Data is staged under /var/lib/xgpu-migration. Application activation, data validation and DNS cutover are separate.</p></section>');
+  }
+  async function moveDraft(choice) {
+    const original = current().d;
+    const target = templates.find((t) => t.id === el('moveProvider').value);
+    if (!target) throw Error('Select a supported destination.');
+    await wizard();
+    source = target;
+    draft = {
+      name: original.name.slice(0, 36) + '-' + target.provider, provider: target.provider, kind: original.kind,
+      sku: '', profile: '', image: target.provider === 'hetzner' ? 'ubuntu-24.04' : '', revision: 0,
+      control_plane_sku: '', control_plane_count: original.control_plane_count || 0,
+      consumer: original.consumer, count: original.count,
+      extra_pools: (original.extra_pools || []).map((p) => ({...p, sku: ''})),
+      migration_mode: choice, migration_source: original.name,
+    };
+    draft.design = defaultDesign(draft);
+    if (original.design) {
+      for (const k of ['layout', 'ssh', 'skip_collector']) {
+        if (original.design[k] !== undefined) draft.design[k] = structuredClone(original.design[k]);
+      }
+    }
+    renderWizard();
+  }
   async function checkpoints() {
     const { d, p } = current();
     const available = p.output.machines.some((m) => m.labels?.['xgpu-environment'] === d.name);
@@ -1268,6 +1308,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     };
     if (!previous.repo && previous.template) body.template = previous.template;
     if (plan) Object.assign(body, specFields(d));
+    if (plan && d.migration_mode) Object.assign(body, { migration_mode: d.migration_mode, migration_source: d.migration_source });
     await write('launch', body);
     await inspect(body.request);
   }
@@ -2318,6 +2359,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       renderWizard();
     },
     repo: (v) => {
+      if (draft.migration_mode) throw Error('Migration requires a bundled template.');
       offline = false;
       source = sources[v];
       Object.assign(draft, {
@@ -2411,6 +2453,8 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     },
     plan: () => launch('plan'),
     drift: () => launch('drift'),
+    migrate,
+    moveDraft,
     snapshots: checkpoints,
     checkpoint: () => launch('destroy', { checkpoint: 'save' }),
     restoreFull: (snapshot_run) => launch('plan', { checkpoint: 'restore', snapshot_run }),

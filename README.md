@@ -503,3 +503,35 @@ revision and connection. Full setup reruns configuration. Skip bootstrap
 requires the same template bundle. Both wait for SSH and enroll the new host
 with fresh credentials. An image is used at creation only. Changing the
 image field on a running VPS does not replace its root disk.
+
+## Cross-provider migration
+
+Overview → Migrate opens a separate target in the same project. Pick a
+connection, location, image and compatible instance types in the wizard.
+Review the target network and SSH source before submitting. The planner
+checks the pool roles, sizes, CPU, RAM, GPU counts and workload assignments.
+Only bundled targets (AWS and Hetzner) are supported. Data transfer is
+limited to one directly reachable VPS on each side.
+
+* Infrastructure builds a fresh environment. It never needs a source SSH key.
+* Medium stages executable files and shared libraries from standard system
+  paths and /opt. It does not infer a complete application dependency graph.
+* Deep stages the root filesystem with numeric owners, ACLs and extended
+  attributes. Separate volumes, virtual filesystems, the previous transfer
+  directory and agent enrollment secrets are excluded. Freeze application
+  writes first. A running filesystem is not a database-consistent backup.
+
+For data transfer an operator must allow the exact project, source name,
+target name and mode via XGPU_MIGRATION_TRANSFERS on the plugin service
+(for example 1/train-a/train-b/medium). Separate grants with commas.
+Revoke after use. Missing authorization blocks planning. The plugin checks
+the last configured source and its revision again at claim time.
+
+Both transfer modes can expose sensitive files to administrators of the
+target cloud. SSH streams the archive via the runner. The target checks
+the archive and stores it in /var/lib/xgpu-migration/<run UUID>/payload.tar.
+Use a target disk large enough for both the OS and archive. Failed transfers
+can leave payload.part on that machine. Application restore, secrets rotation,
+DNS cutover and source deletion require separate operator decisions. Never
+overwrite live boot files or restore old node identities. Neither transfer
+mode skips the target OS bootstrap.
