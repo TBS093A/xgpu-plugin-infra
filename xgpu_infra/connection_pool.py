@@ -87,6 +87,7 @@ def rank(rows, requirements):
         if (
             row["freshness"] != "Current"
             or row["enabled"] is False
+            or row.get("bootstrap_issue")
             or not row.get("credential_revision")
             or row["provider"] != requirements.provider
             or not query.matches(row)

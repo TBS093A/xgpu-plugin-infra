@@ -73,6 +73,30 @@ def get(template_id: str) -> Template:
     return template
 
 
+@lru_cache(maxsize=1)
+def minimum_free_disk():
+    defaults = (ROOT / "ansible/roles/linux/defaults/main.yml").read_text(encoding="utf-8")
+    match = re.search(r"^xgpu_min_disk_gb:[ \t]*(\d+)[ \t]*$", defaults, re.MULTILINE)
+    if not match:
+        raise ValueError("Missing Linux bootstrap disk requirement")
+    return int(match[1])
+
+
+def disk_issue(provider, disk_gb):
+    # Only Hetzner reports the root disk here. AWS reports instance storage.
+    if provider == "hetzner" and disk_gb is not None and disk_gb <= minimum_free_disk():
+        return f"Ansible needs {minimum_free_disk()} GiB free after installing the OS"
+    return ""
+
+
+def validate_bootstrap(definition):
+    for pool in definition["pools"]:
+        node = pool["type"]
+        issue = disk_issue(definition["provider"], node.get("disk_gb"))
+        if issue:
+            raise ValueError(f"{node['sku']}: {issue}")
+
+
 def for_environment(definition: dict[str, Any], template_id: str | None = None) -> Template:
     """The template a run of this environment uses: the requested one, checked to fit, or the only fit."""
     fits = [t for t in catalog().values() if (t.provider, t.kind) == (definition["provider"], definition["kind"])]

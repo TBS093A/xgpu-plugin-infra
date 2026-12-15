@@ -1216,7 +1216,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     images = source.repo ? [] : (await read('images', { profile: draft.profile })).items || [];
     if (draft.image && !images.some((x) => x.id === draft.image))
       images.unshift({ id: draft.image, label: draft.image });
-    types = (await read('list_server_types', { profile: draft.profile })).items;
+    types = (await read('list_server_types', { profile: draft.profile })).items.map((row) =>
+      !source.repo && row.bootstrap_issue ? { ...row, enabled: false, availability: row.bootstrap_issue } : row,
+    );
     if (!types.length) throw Error('The selected region has no catalog entries.');
     step = 1;
     renderWizard();

@@ -72,6 +72,21 @@ class Outputs(BaseModel):
             raise ValueError(f"Hosts of another server type than their pool: {', '.join(wrong)}")
 
 
+class EmptyStack(BaseModel):
+    """Terraform removes both outputs after destroying the last resource."""
+
+    inventory: tuple[()]
+    network: dict = Field(max_length=0)
+
+
+def checked_outputs(data, definition, *, destroyed, maintenance=False):
+    if destroyed and data.get("network") == {}:
+        return EmptyStack.model_validate(data)
+    built = Outputs.model_validate(data)
+    built.check(definition, destroyed=destroyed, maintenance=maintenance)
+    return built
+
+
 def site_of(definition: dict[str, Any]) -> str:
     return f"{definition['provider']}-{definition['location']}"
 
@@ -183,7 +198,7 @@ def ansible_inventory(definition: dict[str, Any], template_id: str, outputs: Out
     return {"all": {"vars": variables, "hosts": hosts, "children": children}}
 
 
-def reconcile(svc: InfraInventoryService, definition: dict[str, Any], outputs: Outputs) -> list[str]:
+def reconcile(svc: InfraInventoryService, definition: dict[str, Any], outputs: Outputs | EmptyStack) -> list[str]:
     """Record the built hosts as managed machines of the project and give the free ones to the
     environment's consumer; hosts of this environment the stack no longer has are retired or, when
     still allocated, marked offline. Returns what happened, one line per host, for the run's log."""
