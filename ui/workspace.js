@@ -21,6 +21,11 @@ button:disabled{opacity:.5;cursor:default}button.primary{color:#231532;backgroun
 label{display:grid;gap:5px;font-weight:600;min-width:0}label input,label select{color:#eef2f4;font-size:14px;width:100%}
 strong{font-size:21px;display:block}b{color:#e4d3ff}small{display:block}article,.card{display:grid;align-content:start;gap:9px;text-align:left;overflow-wrap:anywhere}
 .tag{color:#b7e9da;background:#234842;padding:3px 8px;border-radius:5px;font:600 11px/1.5 system-ui;letter-spacing:.04em}
+.tfRow{margin-top:12px;padding:10px 12px;border-radius:8px;background:#222b2f}
+.tfRow small:last-child{margin-left:auto}
+.tag.neutral{background:#39454b;color:#d4dfe3}
+.tag.warn{background:#594524;color:#ffdb91}
+.tag.bad{background:#592e37;color:#ffbbc5}
 .canvas{background:radial-gradient(#415055 1px,transparent 1px) #1d252a;background-size:17px 17px;padding:24px;min-height:230px;text-align:center;border-radius:9px;margin-top:12px}
 .node{background:#293439;border:1px solid #607580;display:inline-flex;gap:10px;text-align:left;align-items:center;padding:11px 15px;border-radius:9px;overflow-wrap:anywhere}
 .icon{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;background:#43365a;color:#ddc6ff;font-size:21px;flex:none}
@@ -790,11 +795,38 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     if (mode === 'create') return wizard();
     overview();
   }
+  function terraformStatus(d) {
+    const badge = (text, tone = 'neutral') => '<span class="tag ' + tone + '">' + e(text) + '</span>';
+    const checks = {
+      unchecked: ['Not checked'], unknown: ['Check unavailable'], busy: ['In progress', 'warn'],
+      uncertain: ['Reconcile required', 'bad'], failed: ['Check failed', 'bad'],
+      drift: ['Drift detected', 'bad'], pending: ['Plan pending', 'warn'],
+      aligned: ['Cloud matches state', ''], synced: ['In sync', ''],
+    };
+    if (!d.terraform) return '<div class="row tfRow">' + badge('State unavailable') + '</div>';
+    const rows = d.terraform.length ? d.terraform : [{ stack: 'main', check: 'unchecked' }];
+    return rows.map((r) => {
+      const known = r.managed != null;
+      const partial = r.managed && r.nodes != null && r.nodes !== d.nodes;
+      const label = r.serial == null ? 'No state' : !known ? 'State unreadable' :
+        r.managed === 0 ? 'Not deployed' : partial ? 'Partial · ' + r.nodes + '/' + d.nodes + ' nodes' :
+        'Deployed · ' + r.managed + ' managed';
+      const time = r.checked_at ? new Date(r.checked_at) : null;
+      const stale = time && Date.now() - time.getTime() > 3600000;
+      const [check, tone] = checks[r.check] || checks.unknown;
+      return '<div class="row tfRow"><small>' + e(r.stack) +
+        (r.serial == null ? '' : ' · tfstate #' + e(r.serial)) + '</small>' +
+        badge(label, partial ? 'warn' : r.managed ? '' : 'neutral') +
+        badge(stale && tone === '' ? 'Recheck needed' : check, stale && tone === '' ? 'warn' : tone) +
+        (r.active ? badge(r.active, 'warn') : '') +
+        (time ? '<small>Checked ' + e(time.toLocaleString()) + '</small>' : '') + '</div>';
+    }).join('');
+  }
   function overview() {
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.26.0',
+      'Infrastructure · 1.27.1',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -831,10 +863,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
           envs.map(({ d, p }, i) => [i, p.project + ' / ' + d.name]),
           selected,
         ) +
-        tag(last?.status || 'Definition') +
         '<b>' +
         e(money(d.monthly_net, d.currency)) +
         ' / mo est.</b></header>' +
+        terraformStatus(d) +
         diagram(d, t, machines) +
         '<div id="nodePanel"></div>';
       if (!ctx.aggregate)
