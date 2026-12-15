@@ -47,10 +47,12 @@ def counts(raw):
         if resource.get("mode") != "managed":
             continue
         managed += len(resource["instances"])
-        if resource.get("type") in ("hcloud_server", "aws_instance") and resource.get("name") in (
-            "node", "control_plane", "worker", "extra_worker"
-        ):
-            nodes += sum(1 for instance in resource["instances"] if not instance.get("deposed"))
+        if resource.get("type") in ("hcloud_server", "aws_instance") and resource.get(
+            "name"
+        ) in ("node", "control_plane", "worker", "extra_worker"):
+            nodes += sum(
+                1 for instance in resource["instances"] if not instance.get("deposed")
+            )
     return managed, nodes
 
 
@@ -73,12 +75,23 @@ def describe(row, count, revision):
     elif status == "DRIFT" or row["drifted"]:
         check = "drift"
     elif count and status == "NO_CHANGES":
-        check = "synced" if row["intent"] == "plan" and row["revision"] == revision else "aligned"
+        check = (
+            "synced"
+            if row["intent"] == "plan" and row["revision"] == revision
+            else "aligned"
+        )
     elif status == "REVIEW":
         check = "pending"
-    return dict(stack=row["stack"], serial=row["serial"], managed=count, check=check,
-                active=row["active"], checked_at=row["updated"].isoformat()
-                if row["updated"] and status in ("NO_CHANGES", "DRIFT", "REVIEW", "FAILED") else None)
+    return {
+        "stack": row["stack"],
+        "serial": row["serial"],
+        "managed": count,
+        "check": check,
+        "active": row["active"],
+        "checked_at": row["updated"].isoformat()
+        if row["updated"] and status in ("NO_CHANGES", "DRIFT", "REVIEW", "FAILED")
+        else None,
+    }
 
 
 def annotate(store, pid, environments):
@@ -100,8 +113,17 @@ def annotate(store, pid, environments):
             scope = f"{pid}/{row['environment']}/{row['stack']}"
             try:
                 count, nodes = _count(config, scope, row["object_key"], row["digest"])
-            except (BotoCoreError, ClientError, HTTPException, InvalidTag, OSError,
-                    ValueError, KeyError, TypeError, AttributeError):
+            except (
+                BotoCoreError,
+                ClientError,
+                HTTPException,
+                InvalidTag,
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+            ):
                 pass  # An unreadable state is unknown, never empty.
         facts = describe(row, count, env["revision"])
         if row["template"] and nodes is not None:
