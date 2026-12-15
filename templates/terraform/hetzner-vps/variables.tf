@@ -13,3 +13,9 @@ variable "ssh_source_cidrs" {
   type        = list(string)
   default     = ["0.0.0.0/0", "::/0"]
 }
+
+variable "restore_image" {
+  description = "Image ID from a verified checkpoint of this environment."
+  type        = string
+  default     = ""
+}

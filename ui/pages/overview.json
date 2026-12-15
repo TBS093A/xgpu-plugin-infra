@@ -16,6 +16,7 @@
         "operation": "infra.workspace_ui",
         "operations": [
           "infra.workspace",
+          "infra.snapshots",
           "infra.tf_runs",
           "infra.tf_run_log",
           "infra.list_templates",

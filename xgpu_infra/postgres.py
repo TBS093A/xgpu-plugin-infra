@@ -3,7 +3,7 @@ from contextlib import contextmanager
 
 import psycopg
 
-from xgpu_infra import group_profiles, repository_map
+from xgpu_infra import group_profiles, repository_map, snapshots
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.enrollment import DDL as ENROLLMENT_DDL
 from xgpu_infra.environments import CLOUD_DDL, RATE_DDL
@@ -63,6 +63,7 @@ _MIGRATIONS = (
     PIPELINE_DDL,
     group_profiles.DDL,
     repository_map.DDL,
+    snapshots.DDL,
 )
 
 

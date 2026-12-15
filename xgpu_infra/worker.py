@@ -141,6 +141,57 @@ def inventory_contract(outputs):
     return {"inventory": hosts, "network": network}
 
 
+def snapshot_target(doc, expected):
+    nodes = [r for r in doc.get("resource_changes", []) if r["type"] == "hcloud_server"]
+    if len(nodes) != 1 or nodes[0]["change"]["actions"] != ["delete"]:
+        raise ValueError("A snapshot requires exactly one planned server deletion")
+    node = nodes[0]["change"]["before"]
+    if "hcloud-" + str(node["id"]) != expected:
+        raise ValueError("Snapshot host does not match the previous deployment")
+    return node
+
+
+def take_snapshot(client, node, run, record, log):
+    """Stop gracefully, persist the image receipt, then allow Terraform to proceed."""
+    path = "servers/" + str(int(node["id"]))
+    server = client.get(path).raise_for_status().json()["server"]
+    if server["name"] != node["name"] or server["volumes"] or server["status"] not in ("running", "off"):
+        raise ValueError("Unexpected server, attached volume or busy host")
+    restart = server["status"] == "running"
+    try:
+        if restart:
+            client.post(path + "/actions/shutdown").raise_for_status()
+            for _ in range(60):
+                if client.get(path).raise_for_status().json()["server"]["status"] == "off":
+                    break
+                time.sleep(3)
+            else:
+                raise ValueError("Shutdown timed out. No deletion attempted.")
+        result = client.post(path + "/actions/create_image", json={
+            "type": "snapshot", "description": node["name"] + " / " + run,
+            "labels": {"xgpu-run": run},
+        }).raise_for_status().json()
+        image_id = int(result["image"]["id"])
+        log(f"Creating Hetzner snapshot {image_id}")
+        for _ in range(180):
+            image = client.get(f"images/{image_id}").raise_for_status().json()["image"]
+            if image["status"] == "available":
+                if image["type"] != "snapshot" or image["labels"].get("xgpu-run") != run:
+                    raise ValueError("Unexpected snapshot metadata")
+                if not record({"image_id": image_id, "disk_gb": image["disk_size"], "size_gb": image["image_size"]}):
+                    raise ValueError("Snapshot not recorded")
+                log(f"Snapshot {image_id} available and recorded")
+                return
+            if image["status"] != "creating":
+                raise ValueError("Snapshot creation failed")
+            time.sleep(5)
+        raise ValueError("Snapshot timeout. Check retained images in Hetzner.")
+    except Exception:
+        if restart:
+            client.post(path + "/actions/poweron").raise_for_status()
+        raise
+
+
 class Job:
     def __init__(self, job, result, log):
         self.job, self.result, self.log = job, result, log
@@ -268,10 +319,22 @@ class Job:
         if saved.stat().st_size > LIMIT:
             raise ValueError("Plan too large")
         doc = json.loads(self.capture("terraform", "show", "-json", str(saved)))
+        choice = self.job.get("checkpoint")
+        notice = ""
+        if choice == "save":
+            snapshot_target(doc, self.job["snapshot_host"])
+            notice = "Stop VPS and retain a NEW billable disk snapshot before deletion. "
+        elif choice in ("restore", "fast"):
+            changes = [r["change"] for r in doc["resource_changes"] if r["type"] == "hcloud_server"]
+            if len(changes) != 1 or changes[0]["actions"] != ["create"]:
+                raise ValueError("Restore requires a new VPS")
+            notice = "Restore snapshot " + self.env["TF_VAR_restore_image"] + (
+                " with fresh enrollment only. " if choice == "fast" else " with full bootstrap. "
+            )
         self.result.update(
             sha=sha,
             changes=code == 2,
-            preview=preview(doc),
+            preview=notice + preview(doc),
             plan=base64.b64encode(saved.read_bytes()).decode(),
         )
 
@@ -318,6 +381,14 @@ class Job:
                 old = inventory_contract(doc["prior_state"]["values"]["outputs"])
                 resize = self.host_files(rpc("resize", {**self.lease(), **old, "removed": removed}))
                 self.maintenance(*resize, "resize_check")
+        if self.job.get("checkpoint") == "save":
+            self.phase("SNAPSHOT")
+            doc = json.loads(self.capture("terraform", "show", "-json", str(saved)))
+            node = snapshot_target(doc, self.job["snapshot_host"])
+            with httpx.Client(base_url="https://api.hetzner.cloud/v1/", timeout=30, trust_env=False,
+                              headers={"Authorization": "Bearer " + self.env["HCLOUD_TOKEN"]}) as client:
+                take_snapshot(client, node, self.job["id"],
+                              lambda data: rpc("snapshot", {**self.lease(), **data}).get("saved"), self.log.write)
         self.phase("APPLY")
         try:
             self.stream("terraform", "apply", "-input=false", "-no-color", str(saved))
@@ -347,7 +418,7 @@ class Job:
         if plan["stages"] == [self.job["intent"]]:
             self.maintenance(inventory, ansible, self.job["intent"])
             return
-        if "ansible" in plan["stages"]:
+        if "ansible" in plan["stages"] and self.job.get("checkpoint") != "fast":
             self.phase("ANSIBLE")
             self.stream(
                 "ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "bootstrap.yml"),

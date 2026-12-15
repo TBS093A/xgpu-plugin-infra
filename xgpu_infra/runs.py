@@ -36,6 +36,7 @@ from xgpu_infra import (
     provisioned,
     resource_graph,
     runner_settings,
+    snapshots,
     templates,
     workloads,
 )
@@ -83,7 +84,7 @@ MAINTENANCE = cluster_ops.MAINTENANCE
 HOST_ACTIONS = ("configure", *MAINTENANCE)
 INTENTS = ("plan", "destroy", "drift", *HOST_ACTIONS)
 RUNNING = ("PLANNING", "APPLYING", "CONFIGURING")
-PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "APPLY", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY", "DONE")
+PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "SNAPSHOT", "APPLY", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY", "DONE")
 HOST_PHASES = ("OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY")
 _LOG_SECRETS = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*|((?i:token|password|secret|authorization)\s*[=:]\s*)\S+"
@@ -142,6 +143,7 @@ def template_policy(store, db, row, definition):
         policy["resource_graph"] = resource_graph.build(definition, policy["workloads"])
     if "kubespray" in template.stages:
         policy["kubespray"] = release
+    policy.update(snapshots.policy(db, row, definition, policy))
     return policy
 
 
@@ -182,14 +184,19 @@ def queue_run(store, db, pid, data, *, request=None):
     else:
         row.update(repo=None, branch=None, directory=None, template=str(data.get("template") or ""))
     row.update(project_id=pid, id=request or uuid4())
+    if data.get("checkpoint"):
+        if row.get("template") != "hetzner-vps" or "profile" in data:
+            raise HTTPException(422, "Use an existing Hetzner VPS definition")
+        row.update(checkpoint=data["checkpoint"], snapshot_run=data.get("snapshot_run"))
     validate(row)
     if row["intent"] in MAINTENANCE:
         row.update(node_uid=data.get("node_uid"), release=data.get("release"))
     env = db.execute(
-        "SELECT definition FROM environments WHERE project_id=%s AND name=%s", (pid, row["environment"])
+        "SELECT definition, revision FROM environments WHERE project_id=%s AND name=%s", (pid, row["environment"])
     ).fetchone()
     if not env:
         raise HTTPException(409, "Unknown environment")
+    row["revision"] = env["revision"]
     definition = json.loads(env["definition"])
     try:
         policy = policy_of(store, db, row, definition)
@@ -393,6 +400,12 @@ def claim(store, backend):
                 env.pop("TF_VAR_xgpu_environment")
             env["TF_VAR_ssh_public_key"] = public
             job["bundle"] = policy["bundle"]
+            if policy.get("checkpoint"):
+                job["checkpoint"] = policy["checkpoint"]
+                if "restore_image" in policy:
+                    env["TF_VAR_restore_image"] = policy["restore_image"]
+                else:
+                    job["snapshot_host"] = policy["snapshot_host"]
             if apply or configure:
                 job["ssh_private_key"] = private
         lease = uuid4()
@@ -525,6 +538,10 @@ def finish(store, backend, data, svc=None):
             transition(db, row, "CONFIGURED", "CONFIGURED")
             return {}
         if status == "APPLYING":
+            if json.loads(row["pinned"] or "{}").get("checkpoint") == "save" and not db.execute(
+                "SELECT 1 FROM vps_snapshots WHERE run_id=%s", (row["id"],)
+            ).fetchone():
+                raise HTTPException(409, "Snapshot not recorded")
             transition(db, row, "APPLIED", "INIT > VALIDATE > APPLIED")
             return {}
         sha = data["sha"]
@@ -569,6 +586,10 @@ def install(app, svc):
             raise HTTPException(403)
         if action == "claim":
             return claim(store, backend)
+        if action == "snapshot":
+            with store.state_connection() as db:
+                db.row_factory = dict_row
+                return snapshots.record(db, _running(db, data, ("APPLYING",)), data)
         if action == "resize":
             with store.state_connection() as db:
                 db.row_factory = dict_row
