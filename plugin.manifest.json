@@ -2109,7 +2109,7 @@
                     "title": "Overview",
                     "height": 865,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Hqmhfu8dVZNgW/gy8lpmJJySBXgCvSvyCJFGfEJ6nWg="
                   },
                   "scopeOperation": "infra.workspace"
                 },
@@ -2173,7 +2173,7 @@
                     "title": "Create infrastructure",
                     "height": 955,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Hqmhfu8dVZNgW/gy8lpmJJySBXgCvSvyCJFGfEJ6nWg="
                   }
                 },
                 "children": []
@@ -2215,7 +2215,7 @@
                     "title": "GitOps & CI",
                     "height": 955,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Hqmhfu8dVZNgW/gy8lpmJJySBXgCvSvyCJFGfEJ6nWg="
                   },
                   "scopeOperation": "infra.ci_reports"
                 },
@@ -2257,7 +2257,7 @@
                     "title": "Billing",
                     "height": 750,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Hqmhfu8dVZNgW/gy8lpmJJySBXgCvSvyCJFGfEJ6nWg="
                   },
                   "scopeOperation": "infra.billing"
                 },
@@ -2309,7 +2309,7 @@
                     "title": "Settings",
                     "height": 625,
                     "version": 2,
-                    "sha256": "fTMeJ/HYYv7oJJx/kXxdFLdGyDH8hqS2lwu1sHgj3Fk="
+                    "sha256": "Hqmhfu8dVZNgW/gy8lpmJJySBXgCvSvyCJFGfEJ6nWg="
                   }
                 },
                 "children": []
