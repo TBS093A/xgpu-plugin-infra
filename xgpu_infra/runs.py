@@ -33,6 +33,7 @@ from xgpu_infra import cluster as cluster_ops
 from xgpu_infra import (
     designer,
     enrollment,
+    partial,
     provisioned,
     resource_graph,
     runner_settings,
@@ -84,7 +85,7 @@ OPS = {"infra.tf_plan", "infra.tf_approve", "infra.tf_runs", "infra.tf_run_log"}
 MAINTENANCE = cluster_ops.MAINTENANCE
 HOST_ACTIONS = ("configure", *MAINTENANCE)
 INTENTS = ("plan", "destroy", "drift", *HOST_ACTIONS)
-RUNNING = ("PLANNING", "APPLYING", "CONFIGURING")
+RUNNING = ("REMOVAL_PLANNING", "PLANNING", "APPLYING", "CONFIGURING")
 PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "SNAPSHOT", "APPLY", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY", "DONE")
 HOST_PHASES = ("OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY")
 _LOG_SECRETS = re.compile(
@@ -144,6 +145,9 @@ def template_policy(store, db, row, definition):
         policy["resource_graph"] = resource_graph.build(definition, policy["workloads"])
     if "kubespray" in template.stages:
         policy["kubespray"] = release
+    recovery = row.get("recovery") or json.loads(row.get("pinned") or "{}").get("recovery")
+    if recovery:
+        policy["recovery"] = recovery
     policy.update(snapshots.policy(db, row, definition, policy))
     return policy
 
@@ -190,6 +194,11 @@ def queue_run(store, db, pid, data, *, request=None):
             raise HTTPException(422, "Use an existing Hetzner VPS definition")
         row.update(checkpoint=data["checkpoint"], snapshot_run=data.get("snapshot_run"))
     validate(row)
+    row["queued"] = "QUEUED"
+    if data.get("recovery"):
+        partial.verify(db, row, data["recovery"])
+        row["recovery"] = data["recovery"]
+        row["queued"] = "REMOVAL_QUEUED"
     if row["intent"] in MAINTENANCE:
         row.update(node_uid=data.get("node_uid"), release=data.get("release"))
     env = db.execute(
@@ -210,7 +219,7 @@ def queue_run(store, db, pid, data, *, request=None):
     result = db.execute(
         """INSERT INTO tf_runs(id,project_id,environment,stack,revision,repo,branch,directory,template,pinned,intent,status,policy)
         SELECT %(id)s,project_id,name,%(stack)s,revision,%(repo)s,%(branch)s,%(directory)s,%(template)s,%(pinned)s,
-        %(intent)s,'QUEUED',%(policy)s FROM environments WHERE project_id=%(project_id)s AND name=%(environment)s
+        %(intent)s,%(queued)s,%(policy)s FROM environments WHERE project_id=%(project_id)s AND name=%(environment)s
         ON CONFLICT DO NOTHING RETURNING id""",
         row,
     ).fetchone()
@@ -243,7 +252,8 @@ def operation(store, op, pid, data):
         db.row_factory = dict_row
         if op == "infra.tf_runs":
             rows = db.execute(
-                """SELECT id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
+                """SELECT pinned::jsonb->'recovery' IS NOT NULL AS partial_removal,
+                id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
                 pinned::jsonb->>'node_name' AS node_name, pinned::jsonb->>'release' AS release,
                 coalesce(pinned::jsonb->'agent'->>'tower'='',false) AS needs_route,
                 (pinned::jsonb->'agent' IS NOT NULL AND NOT %s) AS needs_core,
@@ -258,9 +268,17 @@ def operation(store, op, pid, data):
         if op == "infra.tf_plan":
             result = queue_run(store, db, pid, data)
         elif op == "infra.tf_approve":
-            target = db.execute("SELECT pinned FROM tf_runs WHERE project_id=%s AND id=%s", (pid, UUID(data["id"]))).fetchone()
+            target = db.execute("SELECT * FROM tf_runs WHERE project_id=%s AND id=%s AND status='REVIEW' FOR UPDATE", (pid, UUID(data["id"]))).fetchone()
             if target and target["pinned"]:
-                enrollment.require_route(json.loads(target["pinned"]))
+                pinned = json.loads(target["pinned"])
+                enrollment.require_route(pinned)
+                if pinned.get("recovery"):
+                    partial.verify(db, target, pinned["recovery"])
+                    # The normal digest, expiry and revision checks below must also pass.
+                    # Both transitions commit together, preserving the exclusive stack index.
+                    db.execute("""UPDATE tf_runs SET status='RECONCILED', updated=now(),
+                               events=events||' > REMOVAL_APPROVED' WHERE id=%s AND status='UNCERTAIN'""",
+                               (pinned["recovery"]["run"],))
             result = db.execute(
                 """UPDATE tf_runs r SET status='APPROVED',updated=now(),events=events||' > APPROVED'
                 FROM environments e WHERE e.project_id=r.project_id AND e.name=r.environment AND e.revision=r.revision
@@ -347,11 +365,11 @@ def claim(store, backend):
         db.row_factory = dict_row
         db.execute("""UPDATE tf_runs SET status=CASE status WHEN 'APPLYING' THEN 'UNCERTAIN'
             WHEN 'CONFIGURING' THEN 'CONFIGURE_FAILED' ELSE 'FAILED' END,
-            events=events||' > TIMEOUT' WHERE status IN ('APPLYING','PLANNING','CONFIGURING')
+            events=events||' > TIMEOUT' WHERE status IN ('APPLYING','PLANNING','CONFIGURING','REMOVAL_PLANNING')
             AND updated<now()-interval '25 minutes'""")
         row = db.execute("""SELECT r.*,e.definition,e.revision AS current_rev,r.expires<=now() AS expired
             FROM tf_runs r JOIN environments e ON e.project_id=r.project_id AND e.name=r.environment
-            WHERE status IN ('QUEUED','APPROVED') ORDER BY r.updated LIMIT 1 FOR UPDATE OF r SKIP LOCKED""").fetchone()
+            WHERE status IN ('QUEUED','APPROVED','REMOVAL_QUEUED') ORDER BY r.updated LIMIT 1 FOR UPDATE OF r SKIP LOCKED""").fetchone()
         if not row:
             return {}
         apply = row["status"] == "APPROVED"
@@ -413,6 +431,8 @@ def claim(store, backend):
                 job["ssh_private_key"] = private
         lease = uuid4()
         status = "APPLYING" if apply else "CONFIGURING" if configure else "PLANNING"
+        if row["status"] == "REMOVAL_QUEUED":
+            status = "REMOVAL_PLANNING"
         transition(db, row, status, status)
         db.execute("UPDATE tf_runs SET lease=%s WHERE id=%s", (lease, row["id"]))
         return {**job, "env": env, "lease": lease}

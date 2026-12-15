@@ -211,7 +211,7 @@ def test_workspace_queue_and_statement_scope(queue):
     from xgpu_infra import charges, workspace
     from xgpu_infra.handlers import RawInput
 
-    store, _, svc, pid = queue
+    store, backend, svc, pid = queue
     ctx = SimpleNamespace(svc=svc, project_id=pid)
     request = str(uuid4())
     data = RawInput(environment="dev", intent="plan", request=request)
@@ -221,6 +221,10 @@ def test_workspace_queue_and_statement_scope(queue):
         workspace.submit(
             ctx, RawInput(environment="dev", intent="plan", request=str(uuid4()))
         )
+    # The worker queue spans projects. Finish the job before the next test claims one.
+    job = runs.claim(store, backend)
+    assert str(job["id"]) == request
+    runs.finish(store, backend, {**_lease(job), "phase": "INIT"})
     statement = SimpleNamespace(
         statement="environment,provider,month,amount,currency\ndev,hetzner,2026-12,9.12,EUR"
     )
@@ -249,3 +253,64 @@ def test_maintenance_skips_reconciliation_and_enrollment(queue, intent, monkeypa
     runs.finish(store, backend, {**_lease(job), "phase": "DONE"}, svc)
     assert svc.list_machines(project_id=pid) == []
     assert runs.operation(store, "infra.tf_runs", pid, {})["items"][0]["status"] == "MAINTAINED"
+
+
+def test_partial_cleanup_preserves_guard_until_approval(queue, monkeypatch):
+    from time import time
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+
+    from xgpu_infra import deployment
+
+    store, backend, _, pid = queue
+    monkeypatch.setenv("XGPU_TF_CONFIG_FILE", os.environ["TEST_TF_CONFIG"])
+
+    def invoke(action, **data):
+        return runs.operation(store, "infra.tf_" + action, pid, data)
+
+    def plan(intent, **extra):
+        rid = invoke("plan", environment="dev", template="hetzner-kubespray", intent=intent, **extra)["id"]
+        job = runs.claim(store, backend)
+        assert job["env"]["TF_HTTP_USERNAME"].endswith("-read")
+        runs.finish(store, backend, {
+            **_lease(job), "phase": "DONE", "sha": job["bundle"][:40],
+            "changes": True, "preview": intent, "plan": base64.b64encode(b"saved").decode(),
+        })
+        row = invoke("runs")["items"][0]
+        return {"id": str(rid), "digest": row["digest"], "intent": intent}
+
+    invoke("approve", **plan("plan"))
+    job = runs.claim(store, backend)
+    target = (pid, "dev", "main")
+    lock = {"runner": job["env"]["TF_HTTP_USERNAME"], "lock_id": str(uuid4())}
+    backend.transact(target, "LOCK", **lock, expires=int(time()) + 600)
+    state = {"serial": 1, "version": 4, "lineage": str(uuid4()), "outputs": {},
+             "resources": [{"mode": "managed", "type": "hcloud_network",
+                            "name": "cluster", "instances": [{"attributes": {"id": "secret"}}]}]}
+    backend.transact(target, "POST", **lock, raw=json.dumps(state).encode())
+    backend.transact(target, "UNLOCK", **lock)
+    runs.finish(store, backend, {**_lease(job), "phase": "APPLY"})
+
+    def facts():
+        env = {"name": "dev", "revision": 1}
+        deployment.annotate(store, pid, [env])
+        return env["terraform"][0]
+
+    before = facts()
+    assert before["components"]["network"]["count"] == 1
+    assert "secret" not in str(before)
+    recovery = before["recovery"]
+    with pytest.raises(HTTPException):
+        plan("destroy", recovery={**recovery, "serial": "0"})
+    with pytest.raises(HTTPException):
+        plan("plan", recovery=recovery)
+    approval = plan("destroy", recovery=recovery)
+    assert facts()["check"] == "uncertain"
+    with pytest.raises(HTTPException):
+        invoke("approve", **{**approval, "digest": "invalid"})
+    assert facts()["check"] == "uncertain"
+    invoke("approve", **approval)
+    destroy = runs.claim(store, backend)
+    assert destroy["intent"] == "destroy" and destroy["plan"]
+    runs.finish(store, backend, {**_lease(destroy), "phase": "DONE"})
