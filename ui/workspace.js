@@ -826,7 +826,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.27.1',
+      'Infrastructure · 1.27.2',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -1323,8 +1323,9 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     header(run.environment + ' · ' + run.intent, btn('back', 'Overview') + btn('poll', 'Refresh'));
     const active = ['QUEUED', 'PLANNING', 'APPROVED', 'APPLYING', 'CONFIGURING'].includes(data.status);
     const approve =
-      (run.needs_route || run.needs_image) && run.status === 'REVIEW'
+      (run.needs_core || run.needs_route || run.needs_image) && run.status === 'REVIEW'
         ? '<small>Plan only. ' +
+          (run.needs_core ? 'Configure Core sync on Infra (XGPU_CORE_URL and XGPU_CORE_TOKEN). ' : '') +
           (run.needs_route ? 'Set a reachable Tower URL in Settings. ' : '') +
           (run.needs_image ? 'Infra needs a trusted, digest-pinned GPU workload image. ' : '') +
           'Generate a new plan before provisioning.</small>'

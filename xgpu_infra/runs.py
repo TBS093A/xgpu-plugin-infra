@@ -43,6 +43,7 @@ from xgpu_infra import (
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.kubespray import PreflightError
+from xgpu_infra.ports import CoreApiError, CoreSyncUnavailableError
 from xgpu_infra.tfhttp import issue
 from xgpu_infra.tfstate import LIMIT, Backend, identity
 from xgpu_infra.vault import Vault
@@ -245,10 +246,11 @@ def operation(store, op, pid, data):
                 """SELECT id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
                 pinned::jsonb->>'node_name' AS node_name, pinned::jsonb->>'release' AS release,
                 coalesce(pinned::jsonb->'agent'->>'tower'='',false) AS needs_route,
+                (pinned::jsonb->'agent' IS NOT NULL AND NOT %s) AS needs_core,
                 coalesce(pinned::jsonb->>'workload_image'='',false) AS needs_image,
                 CASE WHEN status='REVIEW' AND expires<=now() THEN 'EXPIRED' ELSE status END AS status
                 FROM tf_runs WHERE project_id=%s ORDER BY created DESC LIMIT 100""",
-                (pid,),
+                (enrollment.core_configured(), pid),
             ).fetchall()
             return {"items": rows}
         if op == "infra.tf_run_log":
@@ -366,6 +368,7 @@ def claim(store, backend):
                 raise ValueError("Stale")
             env = credentials(store, row, policy, definition)
             if apply:
+                enrollment.require_route(policy)
                 raw = backend.objects.get("plans/" + str(row["id"]), row)
             if row["template"]:
                 public, private = environment_key(db, backend.objects.cipher, *scope[:2])
@@ -605,7 +608,13 @@ def install(app, svc):
                 if not policy.get("agent") or not row["hosts"] or enrollment.endpoints(db,row["project_id"]) != policy["agent"]:
                     raise HTTPException(409, "Enrollment unavailable or settings changed")
                 enrollment.require_route(policy)
-                return enrollment.deliver(svc, backend.objects.cipher, row)
+                try:
+                    return enrollment.deliver(svc, backend.objects.cipher, row)
+                except CoreSyncUnavailableError:
+                    raise HTTPException(503, "Core inventory sync disabled") from None
+                except CoreApiError as exc:
+                    code = 403 if exc.status_code in (401, 403) else 502
+                    raise HTTPException(code, "Core import failed") from None
         if action == "finish":
             return finish(store, backend, data, svc)
         if action == "outputs":

@@ -50,6 +50,8 @@ def queue(monkeypatch, tmp_path):
     backend = Backend(store.state_connection, os.environ["TEST_TF_CONFIG"])
     svc = InfraInventoryService(store=store, core=FakeCoreInventoryAdapter())
     pid = secrets.randbelow(100000000) + 10000
+    monkeypatch.setenv("XGPU_CORE_URL", "http://backend:9090")
+    monkeypatch.setenv("XGPU_CORE_TOKEN", "test-only")
     monkeypatch.setenv("XGPU_AGENT_TOWER_URLS", "https://tower.example.com")
     monkeypatch.setenv("XGPU_K8S_WORKLOAD_IMAGE", "registry.example.com/train@sha256:" + "a" * 64)
     definition = {**CLUSTER, "project_id": pid}

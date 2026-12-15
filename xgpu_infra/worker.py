@@ -481,7 +481,18 @@ class Job:
         # Credentials stay out of inventory, process arguments, log streams and the finish payload.
         from tempfile import TemporaryDirectory
 
-        nodes = rpc("enroll", self.lease())
+        try:
+            nodes = rpc("enroll", self.lease())
+        except httpx.HTTPStatusError as exc:
+            hint = {
+                403: "Verify project access and token scopes servers:write and infra:import",
+                409: "Verify the Tower route and enrollment settings",
+                503: "Configure XGPU_CORE_URL and XGPU_CORE_TOKEN on Infra",
+                502: "Check Core import availability and host registration",
+            }.get(exc.response.status_code)
+            if hint:
+                raise ValueError(f"{hint}. Retry Configure hosts on the existing deployment.") from None
+            raise
         hosts = plan["inventory"]["all"]["hosts"]
         cluster = bool(plan.get("workload_image"))
         expected = {name for name, host in hosts.items() if host.get("xgpu_training")}

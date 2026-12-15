@@ -92,6 +92,10 @@ def required(definition):
     return any(provisioned.enroll_agent(definition, p) for p in definition.get("pools", []))
 
 
+def core_configured():
+    return all(os.getenv(key, "").strip() for key in ("XGPU_CORE_URL", "XGPU_CORE_TOKEN"))
+
+
 def require_route(policy):
     if "agent" in policy and not policy["agent"]["tower"]:
         raise HTTPException(
@@ -99,6 +103,8 @@ def require_route(policy):
         )
     if policy.get("agent"):
         check_trusted(**policy["agent"])
+        if not core_configured():
+            raise HTTPException(409, "Agent enrollment requires XGPU_CORE_URL and XGPU_CORE_TOKEN on Infra")
         if "workload_image" in policy and (not policy["workload_image"] or policy["workload_image"] != workload_image()):
             raise HTTPException(409, "Set a digest-pinned XGPU_K8S_WORKLOAD_IMAGE and replan")
 
