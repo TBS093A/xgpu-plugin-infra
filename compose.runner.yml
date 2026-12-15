@@ -9,6 +9,7 @@ services:
       XGPU_AGENT_OTLP_URLS: ${XGPU_AGENT_OTLP_URLS:-}
       XGPU_TF_SOURCES: /run/secrets/tf_sources
       XGPU_TF_WORKER_KEY: /run/secrets/tf_worker
+      XGPU_MIGRATION_TRANSFERS: ${XGPU_MIGRATION_TRANSFERS:-}
     secrets:
       - tf_worker
       - tf_sources

@@ -33,6 +33,7 @@ from xgpu_infra import cluster as cluster_ops
 from xgpu_infra import (
     designer,
     enrollment,
+    migration,
     provisioned,
     resource_graph,
     runner_settings,
@@ -84,8 +85,8 @@ MAINTENANCE = cluster_ops.MAINTENANCE
 HOST_ACTIONS = ("configure", *MAINTENANCE)
 INTENTS = ("plan", "destroy", "drift", *HOST_ACTIONS)
 RUNNING = ("PLANNING", "APPLYING", "CONFIGURING")
-PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "SNAPSHOT", "APPLY", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY", "DONE")
-HOST_PHASES = ("OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY")
+PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "SNAPSHOT", "TRANSFER", "APPLY", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY", "DONE")
+HOST_PHASES = ("TRANSFER", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY")
 _LOG_SECRETS = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*|((?i:token|password|secret|authorization)\s*[=:]\s*)\S+"
 )
@@ -143,6 +144,7 @@ def template_policy(store, db, row, definition):
         policy["resource_graph"] = resource_graph.build(definition, policy["workloads"])
     if "kubespray" in template.stages:
         policy["kubespray"] = release
+    policy.update(migration.policy(db, row, definition))
     policy.update(snapshots.policy(db, row, definition, policy))
     return policy
 
@@ -184,6 +186,11 @@ def queue_run(store, db, pid, data, *, request=None):
     else:
         row.update(repo=None, branch=None, directory=None, template=str(data.get("template") or ""))
     row.update(project_id=pid, id=request or uuid4())
+    if data.get("migration_mode") or data.get("migration_source"):
+        if (row["template"] is None or row["intent"] != "plan" or data.get("checkpoint")
+                or not data.get("profile") or data.get("revision") or not data.get("migration_mode")):
+            raise HTTPException(422, "Use a new environment with a bundled target template")
+        row.update(migration_mode=data["migration_mode"], migration_source=data.get("migration_source"))
     if data.get("checkpoint"):
         if row.get("template") != "hetzner-vps" or "profile" in data:
             raise HTTPException(422, "Use an existing Hetzner VPS definition")
@@ -369,6 +376,9 @@ def claim(store, backend):
                 raw = backend.objects.get("plans/" + str(row["id"]), row)
             if row["template"]:
                 public, private = environment_key(db, backend.objects.cipher, *scope[:2])
+                move = policy.get("migration")
+                if move and apply and move["mode"] != "infrastructure":
+                    _, source_key = environment_key(db, backend.objects.cipher, row["project_id"], move["source"])
         except (
             ValueError,
             KeyError,
@@ -400,6 +410,10 @@ def claim(store, backend):
                 env.pop("TF_VAR_xgpu_environment")
             env["TF_VAR_ssh_public_key"] = public
             job["bundle"] = policy["bundle"]
+            if move:
+                job["migration"] = move
+                if apply and move["mode"] != "infrastructure":
+                    job.update(source_key=source_key, target_user=policy["ssh_user"])
             if policy.get("checkpoint"):
                 job["checkpoint"] = policy["checkpoint"]
                 if "restore_image" in policy:
