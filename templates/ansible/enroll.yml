@@ -1,3 +1,11 @@
+- name: Wait for restored or newly provisioned hosts
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Wait for SSH and Python
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
 - name: Install and register Core training agents
   hosts: all
   become: true

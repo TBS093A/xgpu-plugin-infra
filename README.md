@@ -480,3 +480,26 @@ by monthly net price within each currency. Only current, priced entries
 without a known restriction qualify. Listings do not guarantee stock or
 quota. Choose an offer to select its regional profile and SKU, then review
 the remaining node pools. A Terraform environment still uses one location.
+
+## Optional Hetzner snapshots
+
+Overview → Snapshots is available for a single training VPS managed by the
+bundled Hetzner template on the main stack. Drain work before shutdown.
+The regular removal action creates no snapshot. For a checkpoint, review the
+destroy plan and approve it once. The runner checks the actual server ID in
+the plan, refuses attached volumes, requests graceful shutdown and waits for
+a fresh image. It records the image against the leased run before invoking
+Terraform. On checkpoint failure it attempts to restart a previously running
+server. Check Hetzner for billable orphan images if a request times out.
+
+The price comes from the connection's Hetzner pricing API. The history shows
+creation-time compressed sizes at today's rate. This is not a provider invoice.
+External deletion does not remove a history entry. Retained images contain
+sensitive data. Restrict access to the cloud account and delete old copies
+there. The snapshot action never deletes past images.
+
+Restore after a successful destroy using the same project, environment,
+revision and connection. Full setup reruns configuration. Skip bootstrap
+requires the same template bundle. Both wait for SSH and enroll the new host
+with fresh credentials. An image is used at creation only. Changing the
+image field on a running VPS does not replace its root disk.

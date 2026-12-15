@@ -38,7 +38,7 @@ resource "hcloud_server" "node" {
   count        = local.pool.count
   name         = "${local.prefix}-${count.index}"
   server_type  = local.pool.type.sku
-  image        = local.env.image
+  image        = var.restore_image != "" ? var.restore_image : local.env.image
   location     = local.env.location
   ssh_keys     = [hcloud_ssh_key.runner.id]
   firewall_ids = [hcloud_firewall.nodes.id]
@@ -52,6 +52,11 @@ resource "hcloud_server" "node" {
     }
   }
   depends_on = [hcloud_network_subnet.lan]
+
+  # The image is a creation input. A later resize must not replace a restored disk.
+  lifecycle {
+    ignore_changes = [image]
+  }
 
   public_net {
     ipv4_enabled = true

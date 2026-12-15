@@ -29,6 +29,7 @@ from xgpu_infra import (
     resource_graph,
     runner_settings,
     runs,
+    snapshots,
     templates,
     tfstate,
     workloads,
@@ -315,6 +316,10 @@ def _tf_run(op: str) -> Callable[[CallContext, RawInput], Any]:
     return run
 
 
+class SnapshotInput(_Input):
+    environment: str
+
+
 class TemplatesInput(_Input):
     template: str | None = Field(default=None, max_length=48)  # one template, with its source files
 
@@ -439,6 +444,7 @@ OPERATIONS: dict[str, Handler] = {
     "infra.state_history": Handler(NoInput, _states(True), (), _P),
     **{op: Handler(RawInput, _tf_run(op), (), Policy.SIGNED_PROJECT) for op in sorted(runs.OPS)},
     # provisioning templates and the runner's settings
+    "infra.snapshots": Handler(SnapshotInput, snapshots.catalog, (), _P),
     "infra.list_templates": Handler(TemplatesInput, _templates),
     "infra.set_endpoints": Handler(EndpointInput, enrollment.save, (), Policy.SIGNED_PROJECT),
     "infra.get_runner_settings": Handler(NoInput, _runner_settings(False), (), _P),

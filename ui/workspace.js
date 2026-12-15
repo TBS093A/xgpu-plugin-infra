@@ -853,6 +853,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               ? btn('configure', 'Configure hosts')
               : '') +
           '</div>' +
+          (t?.id === 'hetzner-vps' && d.nodes === 1 && d.consumer === 'core' ? btn('snapshots', 'Snapshots') : '') +
           btn('destroy', 'Plan removal', 'danger') +
           '</footer>';
       html += '</section>';
@@ -1223,13 +1224,33 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     step = 1;
     renderWizard();
   }
+  async function checkpoints() {
+    const { d, p } = current();
+    const available = p.output.machines.some((m) => m.labels?.['xgpu-environment'] === d.name);
+    const { rate, currency, items } = await read('snapshots', { environment: d.name });
+    const gb = d.pools[0].type.disk_gb;
+    header('Snapshots · ' + d.name, btn('back', 'Overview'));
+    show(
+      '<section><h3>Hetzner · root disk</h3><p>' + e(rate + ' ' + currency) + ' net / GB per month' +
+      (gb ? ' · up to ' + e((Number(rate) * gb).toFixed(4) + ' ' + currency) + ' per month for ' + e(gb) + ' GB' : '') +
+      '</p><p>Charged by compressed size and retention time. Each shutdown with a snapshot keeps another paid copy. Delete unused images in Hetzner.</p>' +
+      '<p class="notice">Drain jobs first. Snapshots contain files and local credentials. Attached volumes are unsupported. Restore always re-enrolls the agent.</p>' +
+      (available ? btn('checkpoint', 'Plan snapshot & removal', 'danger') : '') + '</section>' +
+      '<section><h3>Recorded images</h3>' +
+      table(['Created', 'Image', 'Compressed GB', 'Est. / month', 'Restore'], items.map((i) =>
+        '<tr><td>' + e(i.created.slice(0, 19).replace('T', ' ')) + '</td><td>' + e(i.image) + '</td><td>' +
+        e(i.size ?? '—') + '</td><td>' + e(i.monthly ? Number(i.monthly).toFixed(4) + ' ' + currency : '—') +
+        '</td><td>' + (i.eligible && !available ? btn('restoreFull', 'Full setup', '', i.id) +
+        btn('restoreFast', 'Skip bootstrap', '', i.id) : 'Unavailable') + '</td></tr>')) +
+      '<small>Newest first. Availability is checked again by Terraform during planning.</small></section>');
+  }
   function src(s) {
     return s.repo
       ? { repo: s.repo, branch: s.branch, directory: s.directory, stack: s.stack }
       : { template: s.id || s.template, stack: s.stack || 'main' };
   }
   async function launch(intent, params = {}) {
-    const plan = intent === 'plan',
+    const plan = intent === 'plan' && !params.snapshot_run,
       d = plan ? draft : current().d;
     const previous = plan
       ? source
@@ -2390,6 +2411,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     },
     plan: () => launch('plan'),
     drift: () => launch('drift'),
+    snapshots: checkpoints,
+    checkpoint: () => launch('destroy', { checkpoint: 'save' }),
+    restoreFull: (snapshot_run) => launch('plan', { checkpoint: 'restore', snapshot_run }),
+    restoreFast: (snapshot_run) => launch('plan', { checkpoint: 'fast', snapshot_run }),
     destroy: () => launch('destroy'),
     health: () => launch('health'),
     backup: () => launch('backup'),
