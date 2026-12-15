@@ -1,0 +1,62 @@
+{
+  "id": "create",
+  "label": "Create infrastructure",
+  "icon": "fa-layer-group",
+  "lead": "Choose a source and size your deployment before reviewing the Terraform plan.",
+  "layout": [
+    {
+      "type": "stack",
+      "props": {
+        "view": "create",
+        "hierarchy": true,
+        "integrations": [
+          "xgpu-harness",
+          "xgpu-artex"
+        ],
+        "operation": "infra.workspace_ui",
+        "operations": [
+          "infra.workspace",
+          "infra.tf_runs",
+          "infra.tf_run_log",
+          "infra.list_templates",
+          "infra.list_profiles",
+          "infra.list_server_types",
+          "infra.sources",
+          "infra.get_runner_settings",
+          "infra.images",
+          "infra.preview_design",
+          "infra.draft_graph",
+          "infra.list_workloads",
+          "infra.pool_offers",
+          "infra.account_limits"
+        ],
+        "actions": [
+          {
+            "operation": "infra.launch"
+          },
+          {
+            "operation": "infra.tf_approve"
+          },
+          {
+            "operation": "infra.refresh_catalog"
+          },
+          {
+            "operation": "infra.save_design_draft"
+          },
+          {
+            "operation": "infra.sync_connection"
+          }
+        ],
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "frame": {
+          "title": "Create infrastructure",
+          "height": 955,
+          "version": 2
+        }
+      },
+      "children": []
+    }
+  ]
+}

@@ -29,7 +29,16 @@ from fastapi import HTTPException, Request
 from psycopg.rows import dict_row
 from pydantic import ValidationError
 
-from xgpu_infra import provisioned, runner_settings, templates
+from xgpu_infra import cluster as cluster_ops
+from xgpu_infra import (
+    designer,
+    enrollment,
+    provisioned,
+    resource_graph,
+    runner_settings,
+    templates,
+    workloads,
+)
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.domain import AllocationConflict
 from xgpu_infra.kubespray import PreflightError
@@ -70,10 +79,12 @@ CREATE TABLE environment_keys (
 );
 """
 OPS = {"infra.tf_plan", "infra.tf_approve", "infra.tf_runs", "infra.tf_run_log"}
-INTENTS = ("plan", "destroy", "drift", "configure")
+MAINTENANCE = cluster_ops.MAINTENANCE
+HOST_ACTIONS = ("configure", *MAINTENANCE)
+INTENTS = ("plan", "destroy", "drift", *HOST_ACTIONS)
 RUNNING = ("PLANNING", "APPLYING", "CONFIGURING")
-PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "APPLY", "OUTPUTS", "ANSIBLE", "KUBESPRAY", "DONE")
-HOST_PHASES = ("OUTPUTS", "ANSIBLE", "KUBESPRAY")
+PHASES = ("CHECKOUT", "INIT", "VALIDATE", "PLAN", "SHOW", "APPLY", "OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY", "DONE")
+HOST_PHASES = ("OUTPUTS", "ANSIBLE", "AGENT", "KUBESPRAY")
 _LOG_SECRETS = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*|((?i:token|password|secret|authorization)\s*[=:]\s*)\S+"
 )
@@ -109,11 +120,26 @@ def template_policy(store, db, row, definition):
         "ssh_user": template.ssh_user,
     }
     if "kubespray" in template.stages:
-        known = templates.kubespray_versions()
-        policy["kubespray"] = {
-            "version": runner_settings.kubespray_version(db, row["project_id"]),
-            "repository": known["repository"],
-        }
+        release = {"version": runner_settings.kubespray_version(db, row["project_id"]),
+                   "repository": templates.kubespray_versions()["repository"]}
+    if row.get("intent") in MAINTENANCE:
+        if "kubespray" not in template.stages:
+            raise ValueError("Maintenance requires a Kubespray cluster")
+        policy.update(cluster_ops.policy(store, row, release))
+        return policy
+    if "kubespray" in template.stages and row.get("intent") in ("plan", "configure"):
+        provisioned.check_allocations(store, definition)
+    if enrollment.required(definition) and row.get("intent") not in ("destroy", "drift"):
+        if "kubespray" in template.stages:
+            policy["workload_image"] = enrollment.workload_image()
+        policy["agent"] = enrollment.endpoints(db, row["project_id"])
+        if row["intent"] == "configure":
+            enrollment.require_route(policy)
+    policy["workloads"] = workloads.resolve(definition, policy.get("agent", {}).get("collector"))
+    if definition.get("design"):
+        policy["resource_graph"] = resource_graph.build(definition, policy["workloads"])
+    if "kubespray" in template.stages:
+        policy["kubespray"] = release
     return policy
 
 
@@ -134,7 +160,7 @@ def validate(row):
             raise HTTPException(422, "Unknown template")
         return
     if (
-        row["intent"] == "configure"
+        row["intent"] in HOST_ACTIONS
         or not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[\w./-]+", row["repo"])
         or not re.fullmatch(r"[a-zA-Z0-9][\w./-]{0,127}", row["branch"])
         or not re.fullmatch(r"\.|[\w-]+(?:/[\w-]+)*", row["directory"])
@@ -146,15 +172,17 @@ def validate(row):
 # --- operations ----------------------------------------------------------------------------------
 
 
-def _queue(store, db, pid, data):
+def queue_run(store, db, pid, data, *, request=None):
     row = {k: str(data.get(k) or default) for k, default in (("environment", ""), ("stack", "main"), ("intent", "plan"))}
     if data.get("repo"):
         row.update({k: str(data.get(k) or default) for k, default in (("repo", ""), ("branch", "main"), ("directory", "."))})
         row["template"] = None
     else:
         row.update(repo=None, branch=None, directory=None, template=str(data.get("template") or ""))
-    row.update(project_id=pid, id=uuid4())
+    row.update(project_id=pid, id=request or uuid4())
     validate(row)
+    if row["intent"] in MAINTENANCE:
+        row.update(node_uid=data.get("node_uid"), release=data.get("release"))
     env = db.execute(
         "SELECT definition FROM environments WHERE project_id=%s AND name=%s", (pid, row["environment"])
     ).fetchone()
@@ -176,7 +204,7 @@ def _queue(store, db, pid, data):
         ON CONFLICT DO NOTHING RETURNING id""",
         row,
     ).fetchone()
-    if result and row["intent"] != "configure":
+    if result and row["intent"] not in HOST_ACTIONS:
         db.execute(
             """UPDATE tf_runs SET status='SUPERSEDED' WHERE project_id=%(project_id)s
              AND environment=%(environment)s AND stack=%(stack)s AND status='REVIEW'""",
@@ -206,6 +234,9 @@ def operation(store, op, pid, data):
         if op == "infra.tf_runs":
             rows = db.execute(
                 """SELECT id,environment,stack,template,repo,branch,directory,intent,sha,preview,digest,created,expires,events,
+                pinned::jsonb->>'node_name' AS node_name, pinned::jsonb->>'release' AS release,
+                coalesce(pinned::jsonb->'agent'->>'tower'='',false) AS needs_route,
+                coalesce(pinned::jsonb->>'workload_image'='',false) AS needs_image,
                 CASE WHEN status='REVIEW' AND expires<=now() THEN 'EXPIRED' ELSE status END AS status
                 FROM tf_runs WHERE project_id=%s ORDER BY created DESC LIMIT 100""",
                 (pid,),
@@ -214,8 +245,11 @@ def operation(store, op, pid, data):
         if op == "infra.tf_run_log":
             return _log(db, pid, data)
         if op == "infra.tf_plan":
-            result = _queue(store, db, pid, data)
+            result = queue_run(store, db, pid, data)
         elif op == "infra.tf_approve":
+            target = db.execute("SELECT pinned FROM tf_runs WHERE project_id=%s AND id=%s", (pid, UUID(data["id"]))).fetchone()
+            if target and target["pinned"]:
+                enrollment.require_route(json.loads(target["pinned"]))
             result = db.execute(
                 """UPDATE tf_runs r SET status='APPROVED',updated=now(),events=events||' > APPROVED'
                 FROM environments e WHERE e.project_id=r.project_id AND e.name=r.environment AND e.revision=r.revision
@@ -310,7 +344,7 @@ def claim(store, backend):
         if not row:
             return {}
         apply = row["status"] == "APPROVED"
-        configure = row["intent"] == "configure"
+        configure = row["intent"] in HOST_ACTIONS
         scope = (row["project_id"], row["environment"], row["stack"])
         try:
             definition = json.loads(row["definition"])
@@ -352,6 +386,9 @@ def claim(store, backend):
             "token": None if row["template"] else policy.get("token"),
         }
         if row["template"]:
+            if definition.get("design"):
+                job["designer_hcl"] = designer.render(definition)
+                env.pop("TF_VAR_xgpu_environment")
             env["TF_VAR_ssh_public_key"] = public
             job["bundle"] = policy["bundle"]
             if apply or configure:
@@ -408,7 +445,10 @@ def outputs(svc, data):
         cluster = "kubespray" in pinned["stages"]
         try:
             built = provisioned.Outputs.model_validate(data)
-            built.check(definition, destroyed=destroyed)
+            # A pending resize already changed desired capacity. Maintenance targets the current stack.
+            built.check(definition, destroyed=destroyed, maintenance=row["intent"] in cluster_ops.NODE_ACTIONS)
+            if row["intent"] in MAINTENANCE:
+                return cluster_ops.operation(definition, built, pinned)
             if cluster and built.inventory:
                 provisioned.preflight(definition, built, pinned["kubespray"]["version"])
             report = provisioned.reconcile(svc, definition, built)
@@ -419,13 +459,16 @@ def outputs(svc, data):
         note(db, row["id"], "OUTPUTS", report or ["no hosts"])
         db.execute(
             "UPDATE tf_runs SET hosts=%s WHERE id=%s",
-            (json.dumps([h.model_dump() for h in built.inventory]), row["id"]),
+            (json.dumps([dict(h.model_dump(), enroll=h.role != "control_plane" and "infra.agent" in pinned["workloads"][str(h.slot)])
+                         for h in built.inventory]), row["id"]),
         )
         if destroyed or not built.inventory:
             return {"stages": []}
         if row["status"] == "APPLYING":
             transition(db, row, "CONFIGURING", "CONFIGURING")
         return {
+            "agent": pinned.get("agent"),
+            "workload_image": pinned.get("workload_image"),
             "stages": pinned["stages"],
             "ssh_user": pinned["ssh_user"],
             "kubespray": pinned.get("kubespray"),
@@ -433,7 +476,7 @@ def outputs(svc, data):
         }
 
 
-def finish(store, backend, data):
+def finish(store, backend, data, svc=None):
     with store.state_connection() as db:
         db.row_factory = dict_row
         row = _running(db, data)
@@ -458,6 +501,25 @@ def finish(store, backend, data):
             transition(db, row, failed, phase + "_FAILED")
             return {}
         if status == "CONFIGURING":
+            policy = json.loads(row["pinned"] or "{}")
+            if row["intent"] in MAINTENANCE:
+                transition(db, row, "MAINTAINED", row["intent"].upper())
+                return {}
+            if policy.get("agent"):
+                if not data.get("registered"):
+                    raise HTTPException(409, "Agent registration not confirmed")
+                enrollment.acknowledge(db, row)
+                note(db, row["id"], "AGENT", ["All compute agents registered with Tower"])
+            if svc is not None and row["hosts"]:
+                try:
+                    other = [h for h in json.loads(row["hosts"]) if not h.get("enroll") and h["role"] != "control_plane"]
+                    count = svc.publish_configured(row["project_id"], row["environment"], other)
+                except (RuntimeError, ValueError, PermissionError, KeyError):
+                    note(db, row["id"], "SYNC", ["Core sync failed. Check project access and retry synchronization."])
+                    transition(db, row, "CONFIGURE_FAILED", "SYNC_FAILED")
+                    return {}
+                if count:
+                    note(db, row["id"], "SYNC", [f"Published {count} compute nodes to Core"])
             transition(db, row, "CONFIGURED", "CONFIGURED")
             return {}
         if status == "APPLYING":
@@ -505,8 +567,24 @@ def install(app, svc):
             raise HTTPException(403)
         if action == "claim":
             return claim(store, backend)
+        if action == "resize":
+            with store.state_connection() as db:
+                db.row_factory = dict_row
+                try:
+                    return cluster_ops.resize(store, _running(db, data, ("APPLYING",)), data)
+                except (KeyError, ValueError):
+                    raise HTTPException(409, "Cluster inventory does not match the resize") from None
+        if action == "enroll":
+            with store.state_connection() as db:
+                db.row_factory = dict_row
+                row = _running(db, data, ("CONFIGURING",))
+                policy = json.loads(row["pinned"] or "{}")
+                if not policy.get("agent") or not row["hosts"] or enrollment.endpoints(db,row["project_id"]) != policy["agent"]:
+                    raise HTTPException(409, "Enrollment unavailable or settings changed")
+                enrollment.require_route(policy)
+                return enrollment.deliver(svc, backend.objects.cipher, row)
         if action == "finish":
-            return finish(store, backend, data)
+            return finish(store, backend, data, svc)
         if action == "outputs":
             return outputs(svc, data)
         if action == "log":

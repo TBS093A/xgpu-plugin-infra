@@ -5,16 +5,11 @@
     {
       "label": "Infrastructure",
       "pages": [
-        "settings",
-        "prices",
-        "cloud",
-        "capacity",
-        "environments",
-        "terraform",
-        "machines",
-        "project-machines",
-        "sites",
-        "tooling"
+        "overview",
+        "create",
+        "gitops",
+        "billing",
+        "settings"
       ]
     }
   ]

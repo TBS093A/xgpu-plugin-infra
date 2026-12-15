@@ -20,7 +20,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from xgpu_infra import __version__, runs, templates, tfhttp
+from xgpu_infra import __version__, gitops, runs, templates, tfhttp
 from xgpu_infra.catalog import CatalogError
 from xgpu_infra.delegation import (
     DelegationAuthError,
@@ -131,12 +131,13 @@ def _scoped_project_id(claims: DelegationClaims | None, requested: int | None) -
     return requested
 
 
-def _consumer_of(claims: DelegationClaims | None, required_scopes: tuple[str, ...]) -> Consumer | None:
-    """The consumer plugin calling on its own behalf; only project-scoped inventory reads are allowed."""
+def _consumer_of(claims: DelegationClaims | None, required_scopes: tuple[str, ...], operation: str = "") -> Consumer | None:
+    """The consumer plugin calling on its own behalf; inventory reads and own workload metadata only."""
     if claims is None or not claims.caller_plugin_id:
         return None
     consumer = _CONSUMER_PLUGINS.get(claims.caller_plugin_id)
-    if consumer is None or claims.project_id is None or tuple(required_scopes) != ("infra:read",):
+    allowed = ("infra:cloud-write",) if operation == "infra.publish_workload" else ("infra:read",)
+    if consumer is None or claims.project_id is None or tuple(required_scopes) != allowed:
         raise HTTPException(status_code=403, detail="Project-scoped inventory read required")
     return consumer
 
@@ -206,6 +207,7 @@ def create_app(
     cap_scopes = _scopes_by_name(manifest_doc.get("capabilities", []))
     app.state.infra_service = svc
     tfhttp.install(app, svc.store)
+    gitops.install(app, svc.store)
     runs.install(app, svc)
 
     def _enforce_delegation(
@@ -257,8 +259,10 @@ def create_app(
             svc=svc,
             cloud=cloud,
             project_id=_scoped_project_id(claims, requested),
-            consumer=_consumer_of(claims, required),
+            consumer=_consumer_of(claims, required, name),
             signed=claims is not None,
+            user_id=(int(claims.actor_id[5:]) if claims and claims.actor_type == "user"
+                     and claims.actor_id.startswith("user:") and claims.actor_id[5:].isdigit() else None),
         )
         request.state.infra_operation = name  # labels the request's telemetry
         request.state.infra_project = ctx.project_id

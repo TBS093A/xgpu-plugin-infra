@@ -4,8 +4,7 @@
 # The inventory is written by the plugin from the stack's `inventory` output; extra vars:
 #   xgpu_project_id, xgpu_environment, xgpu_template, xgpu_kubespray (bool)
 #
-# Roles, in order: linux (preflight, packages, time, host identity), nvidia (GPU verification).
-# The XGPU agent and the collector come next as their own roles.
+# The separate enrollment play runs after the training host passes bootstrap.
 
 - name: Wait until every host answers over SSH
   hosts: all

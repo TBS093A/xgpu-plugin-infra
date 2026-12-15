@@ -1,0 +1,88 @@
+- name: Deliver only this worker's credentials
+  ansible.builtin.command:
+    cmd: kubectl -n xgpu-system apply --server-side -f -
+    stdin: |
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: {{ agent }}
+      type: Opaque
+      data:
+      {% for line in lookup('file', node.xgpu_delivery_dir + '/' + worker + '.env').splitlines() %}
+        {{ line.split('=', 1)[0] }}: "{{ line.split('=', 1)[1] | b64encode }}"
+      {% endfor %}
+  when: node.xgpu_deliver | bool
+  changed_when: true
+  no_log: true
+
+- name: Require existing credentials on retries
+  ansible.builtin.command: kubectl -n xgpu-system get secret {{ agent }} -o name
+  changed_when: false
+
+- name: Deploy an agent pinned to its own worker and GPU allocation
+  ansible.builtin.command:
+    cmd: kubectl -n xgpu-system apply -f -
+    stdin: |
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: {{ agent }}
+      spec:
+        selector:
+          matchLabels: {app: {{ agent }}}
+        template:
+          metadata:
+            labels: {app: {{ agent }}}
+          spec:
+            nodeSelector:
+              kubernetes.io/hostname: "{{ worker }}"
+              xgpu.io/training: gpu
+            runtimeClassName: xgpu-nvidia
+            automountServiceAccountToken: false
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 10001
+              runAsGroup: 10001
+              fsGroup: 10001
+              seccompProfile: {type: RuntimeDefault}
+            containers:
+              - name: agent
+                image: "{{ xgpu_workload_image }}"
+                command: ["/opt/xgpu-agent"]
+                workingDir: /var/lib/xgpu-agent
+                envFrom:
+                  - secretRef: {name: {{ agent }}}
+                env:
+                  - {name: HOME, value: /var/lib/xgpu-agent}
+                  - {name: XGPU_ADDRESS, value: "{{ node.ip }}"}
+                resources:
+                  limits:
+                    nvidia.com/gpu: {{ node.xgpu_worker_gpus | int }}
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities: {drop: ["ALL"]}
+                volumeMounts:
+                  - {name: binary, mountPath: /opt/xgpu-agent, readOnly: true}
+                  - {name: work, mountPath: /var/lib/xgpu-agent}
+            volumes:
+              - name: binary
+                hostPath: {path: /etc/xgpu-agent/agent-{{ xgpu_agent_revision }}, type: File}
+              - name: work
+                emptyDir: {}
+  register: deployed
+  changed_when: "'unchanged' not in deployed.stdout"
+
+- name: Verify the active pod registered the expected server
+  ansible.builtin.shell: |
+    set -o pipefail
+    kubectl -n xgpu-system rollout status daemonset/{{ agent }} --timeout=10s &&
+      kubectl -n xgpu-system logs daemonset/{{ agent }} --tail=-1 |
+      grep -E 'msg=registered server={{ node.xgpu_server_id | int }}( |$)' >/dev/null
+  args:
+    executable: /bin/bash
+  register: enrolled
+  until: enrolled.rc == 0
+  changed_when: false
+  retries: 30
+  delay: 5
+  no_log: true

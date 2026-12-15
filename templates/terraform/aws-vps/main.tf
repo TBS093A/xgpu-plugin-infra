@@ -11,6 +11,10 @@ locals {
 module "network" {
   source           = "../modules/aws-network"
   name             = local.prefix
+  image            = local.env.image
+  cidr             = try(local.env.design.cidr, "10.43.0.0/16")
+  node_cidr        = try(local.env.design.subnet, null)
+  edge_cidr        = try(local.env.design.mode == "nat" ? local.env.design.edge : null, null)
   ssh_public_key   = var.ssh_public_key
   ssh_source_cidrs = var.ssh_source_cidrs
 }

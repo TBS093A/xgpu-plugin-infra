@@ -1,0 +1,152 @@
+- name: Inspect a Kubespray cluster without changing its inventory
+  hosts: kube_control_plane[0]
+  become: true
+  gather_facts: false
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+    ETCDCTL_API: '3'
+    ETCDCTL_ENDPOINTS: https://127.0.0.1:2379
+    ETCDCTL_CACERT: /etc/ssl/etcd/ssl/ca.pem
+    ETCDCTL_CERT: "/etc/ssl/etcd/ssl/admin-{{ inventory_hostname }}.pem"
+    ETCDCTL_KEY: "/etc/ssl/etcd/ssl/admin-{{ inventory_hostname }}-key.pem"
+  tasks:
+    - name: Inspect a node or control worker scheduling
+      when: operation in ['inspect_node', 'cordon', 'uncordon', 'drain', 'stop_agent']
+      block:
+        - name: Match the current node to the private address from Terraform
+          ansible.builtin.command: kubectl get node {{ xgpu_target }} -o json
+          register: selected
+          changed_when: false
+        - ansible.builtin.assert:
+            that:
+              - hostvars[xgpu_target].ip in ((selected.stdout | from_json).status.addresses | selectattr('type','equalto','InternalIP') | map(attribute='address') | list)
+              - operation == 'inspect_node' or xgpu_target in groups['kube_node']
+        - name: Stop only the selected worker agent on a cordoned node
+          when: operation == 'stop_agent'
+          block:
+            - ansible.builtin.command: kubectl -n xgpu-system get ds agent-{{ xgpu_server | int }} -o json
+              register: agent
+              changed_when: false
+            - ansible.builtin.assert:
+                that:
+                  - (selected.stdout | from_json).spec.unschedulable | default(false) | bool
+                  - (agent.stdout | from_json).spec.template.spec.nodeSelector['kubernetes.io/hostname'] == xgpu_target
+                fail_msg: Cordon this worker and verify its assigned agent first.
+            - ansible.builtin.command: kubectl -n xgpu-system delete ds agent-{{ xgpu_server | int }} --cascade=foreground --timeout=120s
+              changed_when: true
+        - name: Change scheduling or evict pods respecting disruption budgets and local data
+          ansible.builtin.command: >-
+            kubectl {{ operation }} {{ xgpu_target }}
+            {{ '--ignore-daemonsets --timeout=10m' if operation == 'drain' else '' }}
+          when: operation in ['cordon', 'uncordon', 'drain']
+          changed_when: true
+        - ansible.builtin.shell: |
+            set -eu
+            kubectl get node {{ xgpu_target }} -o wide
+            kubectl get pods -A --field-selector spec.nodeName={{ xgpu_target }} -o wide
+          changed_when: false
+          register: report
+        - ansible.builtin.debug:
+            var: report.stdout_lines
+        - ansible.builtin.meta: end_play
+
+    - name: Verify that Terraform will remove only cordoned and empty workers
+      when: operation == 'resize_check'
+      block:
+        - ansible.builtin.command: kubectl get node {{ item.name }} -o json
+          loop: "{{ xgpu_retiring | default([]) }}"
+          register: retiring
+          changed_when: false
+        - ansible.builtin.assert:
+            that:
+              - (item.stdout | from_json).spec.unschedulable | default(false) | bool
+              - hostvars[item.item.name].ip in ((item.stdout | from_json).status.addresses | selectattr('type','equalto','InternalIP') | map(attribute='address') | list)
+            fail_msg: Cordon and drain this worker before reducing capacity.
+          loop: "{{ retiring.results | default([]) }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+        - name: Refuse active application pods, including running training agents
+          ansible.builtin.shell: |
+            set -eu
+            pods=$(kubectl get pods -A --field-selector spec.nodeName={{ item.name }} -o json)
+            printf '%s' "$pods" | python3 -c '
+            import json,sys
+            for p in json.load(sys.stdin)["items"]:
+                m=p["metadata"]
+                if p["status"]["phase"] in ("Succeeded","Failed"): continue
+                if m["namespace"] == "kube-system": continue
+                if m["namespace"] == "xgpu-system" and m.get("labels",{}).get("app") == "xgpu-device-plugin": continue
+                sys.exit("Stop workload before removal: " + m["name"])'
+          loop: "{{ xgpu_retiring | default([]) }}"
+          changed_when: false
+
+    - name: Forget nodes only after successful Terraform removal
+      when: operation == 'resize_cleanup'
+      block:
+        - ansible.builtin.command: kubectl delete node {{ item.name }} --ignore-not-found
+          loop: "{{ xgpu_retiring | default([]) }}"
+          changed_when: true
+        - ansible.builtin.command: kubectl -n xgpu-system delete secret agent-{{ item.server | int }} --ignore-not-found
+          loop: "{{ xgpu_retiring | default([]) }}"
+          when: item.server | int > 0
+          changed_when: true
+        - ansible.builtin.meta: end_play
+
+    - name: Check control plane, nodes and etcd quorum
+      ansible.builtin.shell: |
+        set -eu
+        kubectl get --raw='/readyz?verbose'
+        kubectl get nodes -o wide
+        kubectl wait --for=condition=Ready node --all --timeout=60s
+        etcdctl endpoint health --cluster
+      register: health
+      changed_when: false
+
+    - ansible.builtin.debug:
+        msg: "{{ health.stdout_lines + health.stderr_lines }}"
+
+    - name: Verify the upgrade path against the live API and kubelets
+      when: operation in ['upgrade', 'verify_upgrade']
+      block:
+        - ansible.builtin.command: kubectl version -o json
+          register: api_version
+          changed_when: false
+        - ansible.builtin.command: kubectl get nodes -o json
+          register: nodes
+          changed_when: false
+        - ansible.builtin.assert:
+            that:
+              - current is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+              - current.split('.')[0] == target_version.split('.')[0]
+              - (target_version.split('.')[1] | int) - (current.split('.')[1] | int) in [0, 1]
+              - target_version is version(current, '>=')
+              - operation != 'verify_upgrade' or target_version == current
+            fail_msg: "Cannot proceed from {{ current }} to {{ target_version }}. Upgrade one minor at a time."
+          vars:
+            current: "{{ item | regex_replace('^v', '') }}"
+          loop: "{{ [(api_version.stdout | from_json).serverVersion.gitVersion] + ((nodes.stdout | from_json)['items'] | map(attribute='status.nodeInfo.kubeletVersion') | list) if operation in ['upgrade', 'verify_upgrade'] else [] }}"
+
+    - name: Save and verify a local etcd snapshot
+      when: operation in ['backup', 'upgrade', 'resize_check']
+      block:
+        - ansible.builtin.file:
+            path: /var/backups/xgpu-etcd
+            state: directory
+            mode: '0700'
+            owner: root
+        - ansible.builtin.shell: |
+            set -eu
+            umask 077
+            file="/var/backups/xgpu-etcd/$(date -u +%Y%m%dT%H%M%SZ).db"
+            test ! -e "$file"
+            etcdctl snapshot save "$file"
+            if command -v etcdutl >/dev/null; then
+              etcdutl snapshot status "$file" -w table
+            else
+              etcdctl snapshot status "$file" -w table
+            fi
+            echo "$file"
+          register: snapshot
+          changed_when: true
+        - ansible.builtin.debug:
+            var: snapshot.stdout_lines

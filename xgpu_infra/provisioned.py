@@ -27,6 +27,7 @@ class Host(BaseModel):
     address: str
     private_address: str
     role: Literal["vps", "control_plane", "worker"]
+    slot: int = Field(default=0, ge=0, le=5)
     sku: str = Field(min_length=1, max_length=160)
 
     @field_validator("address", "private_address")
@@ -41,6 +42,7 @@ class Network(BaseModel):
     provider: str
     location: str
     domain: str = Field(min_length=1, max_length=200)
+    jump_address: ipaddress.IPv4Address | None = None
 
 
 class Outputs(BaseModel):
@@ -49,7 +51,7 @@ class Outputs(BaseModel):
     inventory: tuple[Host, ...] = Field(default=(), max_length=200)
     network: Network
 
-    def check(self, definition: dict[str, Any], *, destroyed: bool) -> None:
+    def check(self, definition: dict[str, Any], *, destroyed: bool, maintenance: bool = False) -> None:
         """The stack built exactly the environment's pools, in its provider and location."""
         if (self.network.provider, self.network.location) != (definition["provider"], definition["location"]):
             raise ValueError("The stack ran in another provider or location than the environment")
@@ -57,12 +59,15 @@ class Outputs(BaseModel):
             dupes = [v for v, n in Counter(getattr(h, field) for h in self.inventory).items() if n > 1]
             if dupes:
                 raise ValueError(f"Duplicate host {field}: {', '.join(dupes)}")
-        built = Counter(h.role for h in self.inventory)
-        wanted = Counter() if destroyed else Counter({p["role"]: p["count"] for p in definition["pools"]})
+        pools = pool_index(definition)
+        built = Counter((h.role, h.slot) for h in self.inventory if not (maintenance and h.role == "worker"))
+        wanted = Counter() if destroyed else Counter(
+            {key: p["count"] for key, p in pools.items() if not (maintenance and key[0] == "worker")}
+        )
         if built != wanted:
             raise ValueError(f"The stack built {dict(built)}, the environment defines {dict(wanted)}")
-        skus = {p["role"]: p["type"]["sku"] for p in definition["pools"]}
-        wrong = [h.name for h in self.inventory if h.sku != skus.get(h.role)]
+        wrong = [h.name for h in self.inventory if not (maintenance and h.role == "worker")
+                 and h.sku != pools[h.role, h.slot]["type"]["sku"]]
         if wrong:
             raise ValueError(f"Hosts of another server type than their pool: {', '.join(wrong)}")
 
@@ -71,13 +76,38 @@ def site_of(definition: dict[str, Any]) -> str:
     return f"{definition['provider']}-{definition['location']}"
 
 
-def _pool_types(definition: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {p["role"]: p["type"] for p in definition["pools"]}
+def pool_index(definition):
+    return {(p["role"], p.get("slot", 0)): p for p in definition["pools"]}
+
+
+def consumer(definition, pool):
+    if pool["role"] == "control_plane" and definition.get("design"):
+        return Consumer.FREE.value
+    return pool.get("consumer") or definition.get("consumer") or Consumer.FREE.value
+
+
+def enroll_agent(definition, pool):
+    return consumer(definition, pool) == Consumer.CORE.value and (
+        pool["role"] == "vps" or (pool["role"] == "worker" and bool(pool["type"].get("gpu_count")))
+    )
+
+
+def check_allocations(store, definition):
+    """Do not change the destination of a leased worker on a plan or stale approval."""
+    targets = {str(p.get("slot", 0)): consumer(definition, p)
+               for p in definition["pools"] if p["role"] == "worker"}
+    for m in store.list_machines(project_id=definition["project_id"]):
+        if m.labels.get("xgpu-environment") != definition["name"] or m.labels.get("xgpu-role") != "worker":
+            continue
+        target = targets.get(m.labels.get("xgpu-pool", "0"))
+        if m.consumer != Consumer.FREE and ((target and m.consumer.value != target)
+                                          or (not target and m.consumer != Consumer.CORE)):
+            raise ValueError(f"Drain and release {m.name} before changing its pool assignment")
 
 
 def preflight(definition: dict[str, Any], outputs: Outputs, kubespray_version: str) -> dict[str, Any]:
     """The Kubespray rules (self-managed, a control plane, one network domain) on the hosts just built."""
-    types = _pool_types(definition)
+    pools = pool_index(definition)
     spec = ClusterSpec(
         cluster_id=f"{definition['project_id']}/{definition['name']}",
         site=site_of(definition),
@@ -90,7 +120,7 @@ def preflight(definition: dict[str, Any], outputs: Outputs, kubespray_version: s
                 address=h.private_address,
                 role=h.role,
                 network_domain=outputs.network.domain,
-                has_gpu=bool(types[h.role].get("gpu_count")),
+                has_gpu=bool(pools[h.role, h.slot]["type"].get("gpu_count")),
             )
             for h in outputs.inventory
         ),
@@ -111,11 +141,30 @@ def ansible_inventory(definition: dict[str, Any], template_id: str, outputs: Out
         }
         for h in outputs.inventory
     }
+    pools = pool_index(definition)
+    for h in outputs.inventory:
+        pool = pools.get((h.role, h.slot))
+        if not pool:  # removed pool still present during pre-apply drain
+            continue
+        gpus = int(pool["type"].get("gpu_count") or 0)
+        hosts[h.name].update(xgpu_pool=h.slot, xgpu_consumer=consumer(definition, pool),
+                             xgpu_worker_gpus=gpus, xgpu_gpu_expected=gpus > 0,
+                             xgpu_training=enroll_agent(definition, pool))
     variables: dict[str, Any] = {
         "xgpu_project_id": definition["project_id"],
         "xgpu_environment": definition["name"],
         "xgpu_template": template_id,
     }
+    if outputs.network.jump_address:
+        if outputs.network.provider != "aws" or (definition.get("design") or {}).get("mode") != "nat":
+            raise ValueError("Unexpected bastion in inventory")
+        variables["ansible_ssh_common_args"] = (
+            '-o ProxyCommand="ssh -i /work/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes '
+            '-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/work/known_hosts '
+            f'-W %h:%p ubuntu@{outputs.network.jump_address}"'
+        )
+    elif (definition.get("design") or {}).get("mode") == "nat":
+        raise ValueError("Missing AWS bastion")
     children: dict[str, Any] = {}
     if cluster:
         planes = {h.name: {} for h in outputs.inventory if h.role == "control_plane"}
@@ -127,6 +176,8 @@ def ansible_inventory(definition: dict[str, Any], template_id: str, outputs: Out
             "kube_control_plane": {"hosts": planes},
             "etcd": {"hosts": planes},
             "kube_node": {"hosts": workers or planes},
+            "xgpu_agents": {"hosts": {n: {} for n in workers if hosts[n].get("xgpu_training")}},
+            "xgpu_gpu": {"hosts": {n: {} for n in workers if hosts[n].get("xgpu_worker_gpus")}},
             "k8s_cluster": {"children": {"kube_control_plane": {}, "kube_node": {}}},
         }
     return {"all": {"vars": variables, "hosts": hosts, "children": children}}
@@ -137,11 +188,16 @@ def reconcile(svc: InfraInventoryService, definition: dict[str, Any], outputs: O
     environment's consumer; hosts of this environment the stack no longer has are retired or, when
     still allocated, marked offline. Returns what happened, one line per host, for the run's log."""
     pid, env, site = definition["project_id"], definition["name"], site_of(definition)
-    types = _pool_types(definition)
-    target = Consumer(definition.get("consumer") or Consumer.FREE.value)
+    pools = pool_index(definition)
+
     report: list[str] = []
     for host in outputs.inventory:
-        kind = types[host.role]
+        pool = pools[host.role, host.slot]
+        target = Consumer(consumer(definition, pool))
+        existing = svc.store.get_machine(host.external_uid)
+        if existing and host.role == "worker" and existing.consumer not in (Consumer.FREE, target):
+            raise AllocationConflict("Release this worker before changing its destination")
+        kind = pool["type"]
         machine, created = svc.import_host(
             external_uid=host.external_uid,
             name=host.name,
@@ -153,7 +209,8 @@ def reconcile(svc: InfraInventoryService, definition: dict[str, Any], outputs: O
             gpu=[{"model": kind.get("gpu_model")}] * int(kind.get("gpu_count") or 0),
             cpu={"cores": kind["vcpus"]},
             ram=f"{kind['ram_mib']}MiB",
-            labels={"xgpu-environment": env, "xgpu-role": host.role, "xgpu-sku": host.sku},
+            labels={"xgpu-environment": env, "xgpu-role": host.role, "xgpu-sku": host.sku,
+                    **({"xgpu-pool": str(host.slot)} if host.role == "worker" else {})},
         )
         line = f"{host.name}: {'recorded' if created else 'refreshed'}"
         if target != Consumer.FREE and machine.consumer == Consumer.FREE:

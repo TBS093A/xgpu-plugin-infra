@@ -1,0 +1,21 @@
+- name: Deploy optional worker telemetry
+  hosts: xgpu_agents
+  become: true
+  roles:
+    - role: collector
+      when: xgpu_otel_enabled | bool
+
+- name: Enroll training agents with per-worker credentials
+  hosts: kube_control_plane[0]
+  become: true
+  gather_facts: false
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  tasks:
+    - ansible.builtin.include_tasks: worker.yml
+      loop: "{{ groups['xgpu_agents'] }}"
+      loop_control:
+        loop_var: worker
+      vars:
+        node: "{{ hostvars[worker] }}"
+        agent: "agent-{{ node.xgpu_server_id | int }}"

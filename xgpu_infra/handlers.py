@@ -19,7 +19,21 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from xgpu_infra import runner_settings, runs, templates, tfstate
+from xgpu_infra import (
+    charges,
+    connection_pool,
+    enrollment,
+    gitops,
+    group_profiles,
+    pipeline_registry,
+    resource_graph,
+    runner_settings,
+    runs,
+    templates,
+    tfstate,
+    workloads,
+    workspace,
+)
 from xgpu_infra.collectors import (
     CollectorProfileRequest,
     TargetKind,
@@ -53,6 +67,7 @@ class CallContext:
     project_id: int | None  # the delegation token's project, else the requested one (dev mode)
     consumer: Consumer | None  # set when a consumer plugin (harness, artex) calls on its own behalf
     signed: bool  # a verified delegation token (never in the insecure dev mode)
+    user_id: int | None = None
 
 
 class Policy(enum.Enum):
@@ -114,6 +129,22 @@ class MachineRefInput(_Input):
 
 class ModeChangeInput(MachineRefInput):
     management_mode: ManagementMode
+
+
+class ReleaseWorkerInput(MachineRefInput):
+    resource_version: int = Field(ge=1)
+    drained: bool
+
+
+def _release_worker(ctx, inp):
+    machine = ctx.svc.store.get_machine(inp.external_uid)
+    if (not inp.drained or not machine or machine.owner_project_id != ctx.project_id
+            or machine.labels.get("xgpu-role") != "worker" or not machine.labels.get("xgpu-environment")):
+        raise ValueError("Confirm that the selected project worker is drained")
+    if machine.consumer == Consumer.FREE:
+        return {"machine": machine.to_dict()}
+    return {"machine": ctx.svc.allocate(inp.external_uid, Consumer.FREE, revision=inp.resource_version,
+                                        project_id=ctx.project_id, drained=True)}
 
 
 class AllocateInput(MachineRefInput):
@@ -294,6 +325,29 @@ def _templates(_ctx: CallContext, inp: TemplatesInput) -> dict[str, Any]:
     return {"items": [templates.describe(t) for t in templates.catalog().values()]}
 
 
+class StatementInput(_Input):
+    statement: str = Field(min_length=1,max_length=1024)
+
+
+class ProposalInput(_Input):
+    proposal: str = Field(min_length=2, max_length=8192)
+    extra_pools: str = Field(default="", max_length=1024)
+
+
+class ImageInput(_Input):
+    profile: str = Field(min_length=1, max_length=112)
+
+
+class ChargeInput(_Input):
+    environment: str = Field(min_length=1,max_length=48)
+    month: str = Field(pattern=r"^\d{4}-\d{2}$")
+
+
+class EndpointInput(_Input):
+    tower: str = Field(max_length=256)
+    collector: str = Field(default="", max_length=256)
+
+
 class SettingsInput(_Input):
     kubespray_version: str = Field(min_length=1, max_length=32)
 
@@ -305,7 +359,8 @@ def _runner_settings(save: bool) -> Callable[[CallContext, Any], Any]:
         with ctx.svc.store.state_connection() as db:
             if save:
                 return runner_settings.save(db, ctx.project_id, inp.model_dump())
-            return runner_settings.describe(db, ctx.project_id)
+            return {**runner_settings.describe(db, ctx.project_id), **enrollment.endpoints(db, ctx.project_id),
+                    "worker_image_ready": bool(enrollment.workload_image())}
 
     return run
 
@@ -345,6 +400,7 @@ OPERATIONS: dict[str, Handler] = {
     "infra.list_sites": Handler(NoInput, _sites, ("list_sites",)),
     "infra.register_site": Handler(RegisterSiteInput, _register_site, ("register_site",), Policy.GLOBAL),
     "infra.import_host": Handler(ImportHostInput, _import_host, ("record_machine",)),
+    "infra.release_worker": Handler(ReleaseWorkerInput, _release_worker, (), Policy.SIGNED_PROJECT),
     "infra.allocate_machine": Handler(AllocateInput, _allocate, ("allocate_machine",)),
     "infra.sync_inventory": Handler(SiteInput, _sync_site, ("sync_site",)),
     "infra.destroy_machine": Handler(MachineRefInput, _destroy, ("retire_in_core", "forget_machine")),
@@ -356,8 +412,14 @@ OPERATIONS: dict[str, Handler] = {
     "infra.compare_offers": Handler(RawInput, _cloud(lambda c, pid, d: c.compare(pid, d)), (), _P),
     "infra.provider_regions": Handler(RawInput, _cloud(lambda c, pid, d: c.account_info(pid, d, False)), (), _P),
     "infra.account_limits": Handler(RawInput, _cloud(lambda c, pid, d: c.account_info(pid, d, True)), (), _P),
+    "infra.project_keys": Handler(NoInput, lambda c,_: {"items":c.cloud.vault.metadata(c.project_id)}, (), _P),
+    "infra.group_keys": Handler(NoInput, group_profiles.lookup, (), Policy.SIGNED_PROJECT),
+    "infra.group_challenge": Handler(NoInput, group_profiles.challenge, (), Policy.SIGNED_PROJECT),
+    "infra.save_group_credentials": Handler(RawInput, group_profiles.save, (), Policy.SIGNED_PROJECT),
     "infra.credential_challenge": Handler(RawInput, _cloud(lambda c, pid, d: c.vault.envelope.challenge(pid)), (), _P),
     "infra.save_credentials": Handler(RawInput, _cloud(lambda c, pid, d: c.vault.save(pid, d)), (), _P),
+    "infra.pool_offers": Handler(connection_pool.Requirements, connection_pool.offers, (), _P),
+    "infra.sync_connection": Handler(connection_pool.Connection, connection_pool.sync, (), Policy.SIGNED_PROJECT),
     "infra.list_profiles": Handler(RawInput, _cloud(lambda c, pid, d: {"items": c.accounts(pid)}), (), _P),
     "infra.disconnect_profile": Handler(RawInput, _cloud(lambda c, pid, d: c.disconnect(pid, str(d["profile"]))), (), _P),
     "infra.estimate_costs": Handler(RawInput, _cloud(lambda c, pid, d: {"items": c.costs(pid)}), (), _P),
@@ -378,9 +440,29 @@ OPERATIONS: dict[str, Handler] = {
     **{op: Handler(RawInput, _tf_run(op), (), Policy.SIGNED_PROJECT) for op in sorted(runs.OPS)},
     # provisioning templates and the runner's settings
     "infra.list_templates": Handler(TemplatesInput, _templates),
+    "infra.set_endpoints": Handler(EndpointInput, enrollment.save, (), Policy.SIGNED_PROJECT),
     "infra.get_runner_settings": Handler(NoInput, _runner_settings(False), (), _P),
     "infra.save_runner_settings": Handler(SettingsInput, _runner_settings(True), (), Policy.SIGNED_PROJECT),
     # plugin-owned views
+    "infra.draft_graph": Handler(workloads.DraftInput, resource_graph.draft_graph, (), _P),
+    "infra.save_pipeline_defaults": Handler(pipeline_registry.SaveDefaults, pipeline_registry.save, (), Policy.SIGNED_PROJECT),
+    "infra.ci_reports": Handler(NoInput, gitops.reports, (), _P),
+    "infra.preview_pipeline": Handler(gitops.Preview, gitops.render, (), _P),
+    "infra.sync_pipeline": Handler(NoInput, gitops.sync, (), Policy.SIGNED_PROJECT),
+    "infra.publish_pipeline": Handler(gitops.Publish, gitops.publish, (), Policy.SIGNED_PROJECT),
+    "infra.list_workloads": Handler(NoInput, workloads.catalog, (), _P),
+    "infra.publish_workload": Handler(workloads.Publish, workloads.publish),
+    "infra.save_design_draft": Handler(workloads.DraftInput, workloads.save_draft, (), Policy.SIGNED_PROJECT),
+    "infra.workspace_ui": Handler(NoInput, _ui_script("workspace.js")),
+    "infra.workspace": Handler(NoInput, workspace.snapshot, (), _P),
+    "infra.import_charges": Handler(StatementInput, charges.import_statement, (), Policy.SIGNED_PROJECT),
+    "infra.preview_design": Handler(ProposalInput, workspace.preview_design, (), _P),
+    "infra.images": Handler(ImageInput, workspace.images, (), _P),
+    "infra.provider_charges": Handler(ChargeInput, charges.refresh_cost, (), Policy.SIGNED_PROJECT),
+    "infra.billing": Handler(NoInput, workspace.billing, (), _P),
+    "infra.sources": Handler(NoInput, lambda c, i: {"items": workspace.sources(c.project_id)}, (), _P),
+    "infra.launch": Handler(RawInput, workspace.submit, (), Policy.SIGNED_PROJECT),
+    "infra.releases": Handler(NoInput, lambda c, i: workspace.releases(), (), _P),
     "infra.prices_ui": Handler(NoInput, _ui_script("prices.js")),
     "infra.cloud_ui": Handler(NoInput, _ui_script("cloud.js")),
 }

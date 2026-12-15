@@ -238,3 +238,245 @@ If apply fails or its result is lost, UNCERTAIN blocks the stack. Stop the worke
 - `ui/`: the plugin-owned pages compiled into the manifest by `python ui/build.py`.
 - CI validates `plugin.manifest.json` with Core's own contract code from `xgpu-backend` `develop`
   (`tests/test_manifest_contract.py`; locally: `XGPU_CORE_SRC=<xgpu-backend>/application_v2`).
+
+## Infrastructure workspace (1.14)
+
+Use the dashboard host with hierarchical frame support. The four pages replace the old form menu. Select a project before editing. All visible projects runs a separate authorized read per project and disallows writes. A failed read is marked as a partial result. Manage hierarchy opens the Core organization dashboard.
+
+- Overview shows topology from template groups and inventory. Host configuration and drift checks reuse the bound source. Removal always starts with a plan. Successful template configuration publishes Core compute nodes from that run only, excluding control-plane nodes. Harness and Artex see their allocations through the inventory capability.
+- Create uses built-in templates or the approved Git source list. The Code tab shows template files or the approved Git source descriptor. The wizard uses vault profiles, catalog prices and the selected project. AWS Ubuntu choices use regional public SSM parameters when permitted. A saved environment and its initial plan are committed together. Read the plan before approving. Logs are redacted and polled while active.
+- Billing separates monthly estimates from imported totals. For AWS and Azure, enable project and environment tags named xgpu-project and xgpu-environment. Grant ce:GetCostAndUsage or Azure Cost Management query access respectively. Refresh for a selected month and environment. UnblendedCost and PreTaxCost cover tagged usage only. Zero cost may indicate missing tags. For all providers you can import normalized CSV with header environment,provider,month,amount,currency and rows such as lab,hetzner,2026-12,31.25,EUR. Each upload replaces matching monthly totals for the selected project. For bulk automation pipe the same CSV with an additional project_id column to python -m xgpu_infra.charges inside the plugin container.
+- Settings loads stable Kubespray releases from GitHub with a 15 minute cache and bundled fallback. Selecting a release does not upgrade existing clusters. Saved credentials remain sealed by the dashboard and are never passed to the frame.
+
+Migration 10 adds cloud_charges to the plugin schema. Back up the schema before deployment. Earlier images refuse a newer schema.
+
+### Training VPS enrollment
+
+Template VPS environments allocated to Core can be planned locally. Before approval, the Infra
+operator must allow the routed HTTPS API base in `XGPU_AGENT_TOWER_URLS` (comma-separated, Infra
+service in compose.runner.yml). Optionally allow OTLP HTTP gateways in `XGPU_AGENT_OTLP_URLS`.
+Choose the exact approved URLs in project Settings and generate a new plan. Empty lists disable
+delivery. The VPS checks Tower connectivity during bootstrap, after Terraform creates the host.
+A valid URL alone cannot guarantee network connectivity or prevent charges after approval.
+
+The runner builds the agent from templates/agent.commit for amd64 and arm64. Bootstrap installs
+Docker and prepares NVIDIA hosts (automatic driver installation on Ubuntu only). Enrollment uses
+the existing Core import API. The runner stages credentials on tmpfs and installs a root-only
+environment file. Infra retains an encrypted retry copy until registration is confirmed and
+allows retries for 24 hours. Use Configure to retry. If the first import response was lost or
+the retry window expired and the host has no credentials, recover the token in Tower. Existing
+agents reuse their credentials. This flow excludes repository stacks and Kubernetes.
+
+### Kubespray GPU workers and maintenance
+
+Core template clusters with GPU workers use the same project Tower settings as VPS agents.
+On the Infra service set `XGPU_K8S_WORKLOAD_IMAGE` to an operator-approved, pullable image
+(`registry/path@sha256:<64 lowercase hex characters>`) with the native training tools required
+by the jobs. Plan again after changing the image. Only run trusted workloads in this mode.
+The agent runs as UID 10001 in the same pod as its native tasks. Each worker reserves all
+its advertised GPUs. The control plane receives no agent credentials.
+
+Bootstrap installs drivers and Toolkit on GPU workers. After Kubespray the runner configures
+containerd, the xgpu-nvidia RuntimeClass and NVIDIA device plugin for the labeled nodes.
+Use dedicated clusters without an existing GPU operator or conflicting device plugin.
+Infra checks allocatable GPUs before requesting tokens. In xgpu-system each node gets its
+own Secret and node-specific DaemonSet with a read-only mount of the pinned agent binary.
+Restrict namespace access and enable encryption of Secrets at rest. Remove orphaned Secrets
+and DaemonSets when retiring individual workers. A local etcd backup also contains Secrets.
+
+From Overview, Cluster health checks the API, node readiness and etcd. Back up etcd also saves
+and validates a snapshot under /var/backups/xgpu-etcd on the first control-plane host.
+Copy backups off-node and manage retention separately. Reconcile cluster reruns bootstrap and
+Kubespray cluster.yml and can disrupt workloads. Schedule it during a maintenance window.
+
+### Node operations and resizing
+
+Select a worker on the project diagram to inspect its node and pods, cordon, uncordon or
+drain it. Scheduling controls apply to Kubernetes only. Drain respects PodDisruptionBudgets
+and local data. DaemonSets remain running. For a managed GPU worker, stop training before
+using Stop agent on the cordoned node. This deletes just its node-specific DaemonSet and
+keeps the Secret for reconciliation. The aggregate scope is read-only.
+
+Scale workers writes the revised desired count and generates a Terraform plan for review.
+Existing template stacks on AWS and Hetzner use indexed workers. Before applying a reduction,
+cordon and drain the highest indices and stop their agents. The runner validates the prior
+inventory and planned removals, checks remaining pods, and snapshots etcd before apply.
+It refuses replacements and control-plane deletions during normal resizing. After a successful
+reduction it removes the retired Kubernetes Nodes and per-worker agent Secrets. A failed
+post-apply cleanup requires checking the cluster before retrying. Full environment destruction
+uses the separate destruction flow.
+
+Upgrade uses the Kubespray release selected for the project. During a maintenance window,
+stop training and review release compatibility before confirming. The runner reads the default
+Kubernetes version from the checked-out release, rejects downgrades and skipped minors, checks
+cluster health, saves a local etcd snapshot, runs upgrade-cluster.yml with serial=1 and checks
+API and kubelet versions afterward. There is no automatic rollback.
+
+### Visual Designer
+
+Open Designer on a project environment or continue from Instances in the creation wizard.
+The canvas is constrained to the four bundled templates. Drag cards to save their layout with
+the environment. Select a network or pool to change the actual Terraform inputs. The pool uses
+the connected profile catalog. Each stack has one compute SKU and Kubernetes adds a separate
+control-plane SKU. Git sources retain their own network and module contracts.
+
+Preview HCL displays the same designer.auto.tfvars generated for the runner, plus the bundled
+Terraform sources. The file contains no SSH private key or provider credentials. Network layout
+coordinates remain in the plugin database. Save & plan persists a new revision, including the
+layout, and requests a plan. Apply requires a separate approval. Inspect replacement actions
+carefully, especially for existing machines when changing subnets.
+
+AWS supports public nodes or a private node subnet with a separate public subnet for a NAT
+gateway and SSH bastion. The bastion uses the selected Ubuntu AMI and t3.micro or t4g.micro.
+Set the SSH source to the runner's actual IPv4 egress CIDR for NAT. Ansible connects through
+the bastion. NAT, public IPv4, storage, traffic and bastion charges are outside the compute
+estimate. A NAT gateway provides no inbound route to a local Tower.
+
+Hetzner adds an optional private LAN to public VPS hosts. Kubernetes requires the LAN.
+Public templates retain the existing default public SSH and Kubernetes API rules when the
+source CIDR is empty. Set the source explicitly to restrict them.
+
+### Mixed Kubernetes worker pools
+
+Designer supports one main pool and up to five additional pools within the 200-node
+inventory limit. Each pool selects a catalog SKU, quantity and destination. The project
+workspace offers Training plus enabled Harness and Artex integrations. Overview can scale
+a single pool and review lists monthly compute estimates per pool. Plan and approve as usual.
+
+The main pool keeps the existing worker[count] addresses. Extra nodes use extra_worker
+with stable slot/index keys. Hetzner reserves 200 addresses per slot starting at offset
+256 + slot * 200. If needed, enlarge the subnet before deployment. For reductions, remove
+only drained workers in the plan. Avoid mixing a reduction with other pool additions or
+SKU changes. The runner refuses replacements during a resize.
+
+Kubernetes nodes expose xgpu.io/pool (pool-0 through pool-5), xgpu.io/consumer (core,
+harness or artex) and xgpu.io/accelerator (nvidia or cpu). Use the consumer selector in
+the corresponding workload plugin. These labels support scheduling and do not enforce
+tenant isolation. Only Core GPU workers get Tower agent DaemonSets. Harness and Artex own
+their runtimes. Stop workloads and agents before using Release assignment on the selected
+worker. Release every assigned worker in a pool before changing its destination.
+
+### Project drafts and workload registry
+
+Select a project in Infra Overview and choose **Open Designer**. A draft stores the
+layout, node counts, consumers and software choices in Infra PostgreSQL. There is
+one draft per project and bundled template. Saving checks the previous revision
+and rejects stale writes. It requires no cloud credentials and starts no Terraform run.
+Connect a provider and select instance types before planning.
+
+`infra.list_workloads` returns the project catalog and drafts. Harness and Artex can
+publish immutable versioned metadata with `infra.publish_workload` using signed
+project delegation, their own namespace and cloud write permission. Published
+metadata cannot execute code. Only bundled roles can be scheduled by the runner.
+Disabling the collector skips installation and does not uninstall an existing one.
+
+### Resource dependencies
+
+Open **Dependencies** in Designer to inspect prerequisites and dependents.
+The logical graph covers bundled AWS and Hetzner designs. It is not a Terraform
+state inventory or a prediction of provider changes. Drafts omit GPU-dependent
+software until sizing. Connected previews and new design runs use the same
+graph builder and resolved workload versions. Graph schema 1 represents edges
+from prerequisite to dependent. Canvas coordinates do not affect the graph.
+
+### GitOps and CI reports
+
+**GitOps & CI** previews the bundled HCL, provider locks, shared modules and
+three GitHub Actions workflows. Examples are read-only. For a saved Designer
+environment the plugin recomputes the reviewed digest before opening a draft
+PR. It creates a feature branch in an existing initialized repository. It
+does not merge, publish cloud credentials, apply changes or migrate state.
+Review existing files under the generated paths in the PR before merging.
+
+Provision an operator-owned /data/gitops.json in the plugin container, mode
+0600, as an array of bindings. Supply a distinct random webhook secret for
+each repository. Prefer a read-only secret mount. The following is a schema
+example with placeholders, not a credential.
+
+    [{"repo":"org/team-infra","repo_id":123,"scope":"group","projects":[7,9],
+      "branch":"main","secret":"<random webhook secret, at least 32 characters>"}]
+
+Use scope project with a single ID for a dedicated repository. Each project
+belongs to at most one binding. Group membership is an explicit operator
+allowlist, not synchronized from Tower. Shared Git readers can read the entire
+repository. Use different repos for different trust boundaries. Paths are
+projects/<id>/environments/<name> and workflow names start with
+xgpu-p<id>-<environment>-. Pre-merge validates with the backend disabled,
+post-merge records the revision, and matching xgpu-p<id>-<environment>-v*
+tags generate a checksum summary. No CI job gets cloud credentials.
+
+For in-app publication and manual sync, provision a repository-limited token
+as the optional token field via the protected mount. Enable Actions read and
+Contents, Workflows and Pull requests write. No token is needed for reports
+delivered to POST /hooks/github. Subscribe to workflow_run as application/json
+using the binding secret. The plugin checks the raw body signature and the
+repository ID and name. The latest status is stored per project, repository,
+run and attempt. A stale delivery cannot reopen a finished attempt.
+
+On local Docker hosts without inbound HTTPS, use the host GitHub CLI account
+with bash ci-relay.sh org/team-infra (or append --once). INFRA_CONTAINER
+overrides the Compose container name. The relay polls the last 100 runs every
+120 seconds, sends only run metadata through docker exec and signs callbacks
+inside the plugin container. It does not forward the CLI token. Use a host
+service manager for startup after reboot. Reports are informational and grant
+no deployment approval.
+
+### Pipeline registry
+
+In GitOps & CI, select a release and review the generated files. The project
+default starts at Terraform validation 1.0.0. Release 1.1.0 also checks the
+environment directory with the pinned Trivy container and embedded checks.
+Report mode shows high and critical findings in the Actions log. The other
+modes fail the job for critical findings or for both high and critical ones.
+Workflow success in report mode does not imply a clean scan.
+
+Pre-merge always runs on matching pull requests. In 1.1.0 the post-merge
+and release triggers can each switch from automatic to workflow_dispatch.
+The workflow must exist on the default branch for manual dispatch.
+The operator still manages required checks in GitHub branch protection.
+
+Save project defaults persists a versioned selection in Infra PostgreSQL
+using optimistic concurrency. Changing the defaults never rewrites a repo.
+Preview and publish accept the same optional JSON-encoded pipeline selection.
+The digest binds the generated files including the triggers and scan policy.
+Publications still require a saved environment and a configured binding.
+
+### Group credentials and repository evidence
+
+Install group-access.sql once as the database owner on a shared PostgreSQL
+deployment. It exposes project/group membership, group ownership and admin IDs
+to the plugin via read-only views. The plugin does not get direct table grants.
+Without this adapter project credentials still work. Group writes require a
+signed user delegation and group or platform administrator privileges.
+Select a project in the target group, then use the sealed group form over
+HTTPS or localhost. A local profile with the same name takes precedence.
+Recheck and refresh the catalog after a credential change. Removing a
+project from a group takes effect on its next credential lookup.
+
+Deploy ci_evidence.py beside ci-relay.sh. The local relay examines the 20 most
+recent runs for stack directories at their exact commit and Trivy IDs and
+severities. It forwards no raw logs. Missing evidence is unknown. A PR
+snapshot does not imply a deployed environment. GitOps shows up to five
+recent plan previews per mapped environment and the saved compute estimate,
+not a provider invoice or a predicted cost delta.
+
+### Regional connections
+
+The project and group forms discover provider locations when saving keys.
+Use different connection names for different accounts. The project profile
+takes precedence over an inherited profile of the same name. The API still
+accepts an explicit location for older clients. Replacing a restricted
+connection through the UI discovers all accessible locations.
+
+In Settings, Sync all locations subscribes the selected connection in this
+project. Hetzner returns all locations in a single paginated catalog. Other
+providers use the background refresher (XGPU_CLOUD_AUTO_REFRESH=1). Catalogs
+and prices may take several cycles. Quotas reads provider data for the
+selected location, subject to API support and permissions.
+
+For a new bundled environment use Find a placement to compare the main pool
+across connections of that template's provider. Offers are per node, ranked
+by monthly net price within each currency. Only current, priced entries
+without a known restriction qualify. Listings do not guarantee stock or
+quota. Choose an offer to select its regional profile and SKU, then review
+the remaining node pools. A Terraform environment still uses one location.

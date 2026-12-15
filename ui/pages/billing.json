@@ -1,0 +1,41 @@
+{
+  "id": "billing",
+  "label": "Billing",
+  "icon": "fa-coins",
+  "lead": "Compare provider charges and estimated compute costs across the selected scope.",
+  "layout": [
+    {
+      "type": "stack",
+      "props": {
+        "view": "billing",
+        "hierarchy": true,
+        "integrations": [
+          "xgpu-harness",
+          "xgpu-artex"
+        ],
+        "operation": "infra.workspace_ui",
+        "operations": [
+          "infra.billing"
+        ],
+        "actions": [
+          {
+            "operation": "infra.import_charges"
+          },
+          {
+            "operation": "infra.provider_charges"
+          }
+        ],
+        "input": {
+          "project_id": "{{project_id}}"
+        },
+        "frame": {
+          "title": "Billing",
+          "height": 750,
+          "version": 2
+        },
+        "scopeOperation": "infra.billing"
+      },
+      "children": []
+    }
+  ]
+}

@@ -3,14 +3,20 @@ from contextlib import contextmanager
 
 import psycopg
 
+from xgpu_infra import group_profiles, repository_map
 from xgpu_infra.domain import AllocationConflict
+from xgpu_infra.enrollment import DDL as ENROLLMENT_DDL
 from xgpu_infra.environments import CLOUD_DDL, RATE_DDL
+from xgpu_infra.gitops import DDL as GITOPS_DDL
+from xgpu_infra.pipeline_registry import DDL as PIPELINE_DDL
 from xgpu_infra.runner_settings import DDL as SETTINGS_DDL
 from xgpu_infra.runs import DDL as RUN_DDL
 from xgpu_infra.runs import TEMPLATE_DDL
 from xgpu_infra.store import ALLOCATION_DDL, SqlInventoryStore
 from xgpu_infra.tfstate import DDL as STATE_DDL
 from xgpu_infra.vault import VAULT_DDL
+from xgpu_infra.workloads import DDL as WORKLOAD_DDL
+from xgpu_infra.workspace import DDL as WORKSPACE_DDL
 
 _MIGRATIONS = (
     """
@@ -50,6 +56,13 @@ _MIGRATIONS = (
     RUN_DDL,
     TEMPLATE_DDL,
     SETTINGS_DDL,
+    WORKSPACE_DDL,
+    ENROLLMENT_DDL,
+    WORKLOAD_DDL,
+    GITOPS_DDL,
+    PIPELINE_DDL,
+    group_profiles.DDL,
+    repository_map.DDL,
 )
 
 
@@ -76,6 +89,17 @@ class PostgresInventoryStore(SqlInventoryStore):
             if not locked:
                 raise AllocationConflict("A machine operation is already in progress")
             yield
+
+    def group_scope(self,pid):
+        with self._connect() as db:
+            return group_profiles.resolve(db,pid)
+
+    def group_records(self,pid,scope):
+        with self._connect() as db:
+            current=group_profiles.resolve(db,pid)
+            if not current or current.key!=scope.key:
+                raise AllocationConflict("Group changed")
+            return group_profiles.records(db,scope)
 
     def state_connection(self):
         return self._connect()

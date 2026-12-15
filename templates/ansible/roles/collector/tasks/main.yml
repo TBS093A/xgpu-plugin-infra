@@ -1,0 +1,40 @@
+- name: Deploy OpenTelemetry components
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: "/usr/local/share/xgpu/otelcol-{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}", dest: /usr/local/bin/xgpu-otel, mode: '0755' }
+    - { src: "{{ xgpu_delivery_dir }}/{{ inventory_hostname }}.json", dest: /etc/xgpu-agent/collector.yaml, mode: '0644' }
+  register: otel_files
+
+- name: Validate the generated collector configuration
+  ansible.builtin.command: /usr/local/bin/xgpu-otel validate --config=/etc/xgpu-agent/collector.yaml
+  changed_when: false
+
+- name: Install host telemetry service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/xgpu-otel.service
+    mode: '0644'
+    content: |
+      [Unit]
+      Description=XGPU host telemetry
+      After=network-online.target
+      [Service]
+      DynamicUser=yes
+      SupplementaryGroups=systemd-journal
+      StateDirectory=xgpu-otel
+      ExecStart=/usr/local/bin/xgpu-otel --config=/etc/xgpu-agent/collector.yaml
+      Restart=on-failure
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      [Install]
+      WantedBy=multi-user.target
+  register: otel_unit
+
+- name: Enable the host collector
+  ansible.builtin.systemd_service:
+    name: xgpu-otel
+    daemon_reload: "{{ otel_unit.changed }}"
+    state: "{{ 'restarted' if otel_unit.changed or otel_files.changed else 'started' }}"
+    enabled: true

@@ -1,42 +1,55 @@
 {
   "id": "settings",
-  "label": "Cloud settings",
-  "icon": "fa-key",
-  "lead": "Store a verified, read-only connection per project (revision 0 for new, current to rotate), then refresh the catalog. Set the Kubespray release for clusters below.",
+  "label": "Settings",
+  "icon": "fa-gear",
+  "lead": "Manage encrypted cloud connections and the Kubernetes installer for this project.",
   "layout": [
     {
-      "type": "operation_table",
+      "type": "stack",
       "props": {
-        "title": "Credential revisions",
-        "operation": "infra.list_profiles",
+        "view": "settings",
+        "hierarchy": true,
+        "integrations": [
+          "xgpu-harness",
+          "xgpu-artex"
+        ],
+        "operation": "infra.workspace_ui",
+        "operations": [
+          "infra.list_profiles",
+          "infra.releases",
+          "infra.get_runner_settings",
+          "infra.pool_offers",
+          "infra.account_limits"
+        ],
+        "actions": [
+          {
+            "operation": "infra.refresh_catalog"
+          },
+          {
+            "operation": "infra.save_runner_settings"
+          },
+          {
+            "operation": "infra.set_endpoints"
+          },
+          {
+            "operation": "infra.sync_connection"
+          }
+        ],
         "input": {
           "project_id": "{{project_id}}"
         },
-        "items": "items",
-        "row_key": "profile",
-        "columns": [
-          {
-            "key": "profile"
-          },
-          {
-            "key": "provider"
-          },
-          {
-            "key": "location"
-          },
-          {
-            "key": "credential_revision"
-          }
-        ],
-        "empty": "No profiles. Add a connection below.",
-        "row_actions": [],
-        "actions": []
-      }
+        "frame": {
+          "title": "Settings",
+          "height": 625,
+          "version": 2
+        }
+      },
+      "children": []
     },
     {
       "type": "operation_form",
       "props": {
-        "title": "Verify and encrypt credentials",
+        "title": "Project credentials · override a group profile by using the same name",
         "operation": "infra.save_credentials",
         "sealed_form": {
           "challenge": "infra.credential_challenge",
@@ -46,17 +59,7 @@
           "fields": [
             {
               "name": "name",
-              "label": "Profile name (lowercase, numbers and hyphens)"
-            },
-            {
-              "name": "location",
-              "label": "Region or zone"
-            },
-            {
-              "name": "revision",
-              "label": "Current revision",
-              "type": "number",
-              "default": 0
+              "label": "Profile name · lowercase letters, digits or hyphens, e.g. 000"
             }
           ],
           "variants": {
@@ -163,8 +166,15 @@
           },
           "messages": {
             "project": "Choose a project to manage credentials.",
-            "success": "Credentials verified and saved.",
-            "error": "Could not verify or save. Check the region, credentials, permissions and current revision."
+            "success": "Verified. All available locations were discovered. Refresh the connection pool to compare instances.",
+            "error": "Could not save. Check the connection name, credentials and permission to list provider regions or zones."
+          },
+          "lookup": {
+            "operation": "infra.project_keys",
+            "key": "profile",
+            "identity": "name",
+            "revision": "credential_revision",
+            "field": "revision"
           }
         }
       }
@@ -172,17 +182,134 @@
     {
       "type": "operation_form",
       "props": {
-        "operation": "infra.get_runner_settings",
-        "title": "Runner settings",
-        "submit_label": "SHOW"
-      }
-    },
-    {
-      "type": "operation_form",
-      "props": {
-        "operation": "infra.save_runner_settings",
-        "title": "Kubespray release",
-        "submit_label": "SAVE"
+        "title": "Group credentials · inherited by current and future projects",
+        "operation": "infra.save_group_credentials",
+        "sealed_form": {
+          "challenge": "infra.group_challenge",
+          "selector": "provider",
+          "label": "Cloud provider",
+          "submit": "Verify and save for group",
+          "fields": [
+            {
+              "name": "name",
+              "label": "Profile name · lowercase letters, digits or hyphens, e.g. 000"
+            }
+          ],
+          "variants": {
+            "hetzner": [
+              {
+                "name": "token",
+                "label": "token",
+                "secret": true,
+                "optional": false
+              }
+            ],
+            "aws": [
+              {
+                "name": "access_key_id",
+                "label": "access key id",
+                "secret": true,
+                "optional": false
+              },
+              {
+                "name": "secret_access_key",
+                "label": "secret access key",
+                "secret": true,
+                "optional": false
+              },
+              {
+                "name": "session_token",
+                "label": "Session token (temporary access only)",
+                "secret": true,
+                "optional": true
+              }
+            ],
+            "ovh": [
+              {
+                "name": "cloud_project",
+                "label": "cloud project",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_id",
+                "label": "client id",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_secret",
+                "label": "client secret",
+                "secret": true,
+                "optional": false
+              },
+              {
+                "name": "market",
+                "label": "OVH price market (PL, PL:3AZ, DE or FR)",
+                "secret": false,
+                "optional": true
+              }
+            ],
+            "azure": [
+              {
+                "name": "tenant_id",
+                "label": "tenant id",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "subscription_id",
+                "label": "subscription id",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_id",
+                "label": "client id",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_secret",
+                "label": "client secret",
+                "secret": true,
+                "optional": false
+              }
+            ],
+            "gcp": [
+              {
+                "name": "cloud_project",
+                "label": "cloud project",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "client_email",
+                "label": "client email",
+                "secret": false,
+                "optional": false
+              },
+              {
+                "name": "private_key",
+                "label": "Private key (JSON escaped PEM)",
+                "secret": true,
+                "optional": false
+              }
+            ]
+          },
+          "messages": {
+            "project": "Choose a project to manage credentials.",
+            "success": "Verified. All available locations were discovered. Refresh the connection pool to compare instances.",
+            "error": "Could not save. Check the connection name, credentials and permission to list provider regions or zones."
+          },
+          "lookup": {
+            "operation": "infra.group_keys",
+            "key": "profile",
+            "identity": "name",
+            "revision": "credential_revision",
+            "field": "revision"
+          }
+        }
       }
     }
   ]

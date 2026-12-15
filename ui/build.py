@@ -20,7 +20,7 @@ def compile_ui():
             for node in page["layout"]:
                 frame = node["props"].get("frame")
                 if frame:
-                    script = (UI / f"{page_id}.js").read_text(encoding="utf-8")
+                    script = (UI / ("workspace.js" if node["props"].get("hierarchy") else f"{page_id}.js")).read_text(encoding="utf-8")
                     digest = hashlib.sha256(script.encode()).digest()
                     frame["sha256"] = base64.b64encode(digest).decode()
             pages.append(page)

@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -37,6 +38,21 @@ def tree_digest(root):
     return digest.hexdigest()
 
 
+MAINTENANCE = ("health", "backup", "upgrade", "inspect_node", "cordon", "uncordon", "drain", "stop_agent")
+
+
+def removed_workers(doc):
+    prefixes = {"hcloud_server": "hcloud", "aws_instance": "aws"}
+    removed = []
+    for item in doc.get("resource_changes", []):
+        if item.get("type") not in prefixes or "delete" not in item["change"]["actions"]:
+            continue
+        if item["name"] not in ("worker", "extra_worker") or item["change"]["actions"] != ["delete"]:
+            raise ValueError("A cluster resize cannot replace nodes or delete the control plane")
+        removed.append(prefixes[item["type"]] + "-" + str(item["change"]["before"]["id"]))
+    return removed
+
+
 def preview(doc):
     rows = []
     for group in ("resource_changes", "resource_drift"):
@@ -47,7 +63,7 @@ def preview(doc):
                     ("drift " if group == "resource_drift" else "")
                     + "/".join(actions)
                     + " "
-                    + item["address"].split("[")[0]
+                    + (item["address"] if item.get("name") in ("worker", "extra_worker") else item["address"].split("[")[0])
                 )
     for name, item in doc.get("output_changes", {}).items():
         if item["actions"] != ["no-op"]:
@@ -220,6 +236,8 @@ class Job:
             raise ValueError("Template bundle changed")
         self.capture("cp", "-r", str(TEMPLATES / "terraform"), str(ROOT / "repo"))
         self.cwd = ROOT / "repo" / self.job["template"]
+        if self.job.get("designer_hcl"):
+            (self.cwd / "designer.auto.tfvars").write_text(self.job["designer_hcl"])
         self.log.write(f"template {self.job['template']} bundle {bundle[:12]}")
         return bundle[:40]
 
@@ -257,35 +275,15 @@ class Job:
             plan=base64.b64encode(saved.read_bytes()).decode(),
         )
 
-    def apply(self):
-        raw = base64.b64decode(self.job["plan"], validate=True)
-        if hashlib.sha256(raw).hexdigest() != self.job["digest"]:
-            raise ValueError("Plan mismatch")
-        saved = ROOT / "saved.plan"
-        saved.write_bytes(raw)
-        self.phase("APPLY")
-        try:
-            self.stream("terraform", "apply", "-input=false", "-no-color", str(saved))
-        finally:
-            rescue = self.cwd / "errored.tfstate"
-            if rescue.is_file() and not rescue.is_symlink() and rescue.stat().st_size <= LIMIT:
-                self.result["rescue"] = base64.b64encode(rescue.read_bytes()).decode()
-
-    # --- host configuration ----------------------------------------------------------------------
-
-    def configure(self, rpc):
-        """Report the stack's hosts; the plugin answers with the stages to run on them (or none)."""
-        self.phase("OUTPUTS")
-        outputs = json.loads(self.capture("terraform", "output", "-json", "-no-color"))
-        plan = rpc("outputs", {**self.lease(), **inventory_contract(outputs)})
-        if plan.get("refused"):
-            raise ValueError(plan["refused"])
-        if not plan.get("stages"):
-            return
+    def host_files(self, plan):
         key = ROOT / "id_ed25519"
         key.write_text(self.job["ssh_private_key"])
         key.chmod(0o600)
         inventory = ROOT / "inventory.json"
+        variables = plan["inventory"]["all"]["vars"]
+        if plan.get("agent"):
+            variables.update(xgpu_tower=plan["agent"]["tower"], xgpu_workload_image=plan.get("workload_image"),
+                             xgpu_agent_revision=(TEMPLATES / "agent.commit").read_text().strip())
         inventory.write_text(json.dumps(plan["inventory"]))
         ansible = {
             "ANSIBLE_PRIVATE_KEY_FILE": str(key),
@@ -298,6 +296,57 @@ class Job:
             "ANSIBLE_RETRY_FILES_ENABLED": "0",
             "ANSIBLE_STDOUT_CALLBACK": "default",
         }
+        return inventory, ansible
+
+    def maintenance(self, inventory, ansible, action, **variables):
+        self.phase("ANSIBLE")
+        self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "maintenance.yml"),
+                    "-e", json.dumps({"operation": action, **variables}), extra=ansible, timeout=TIMEOUTS["ansible"])
+
+    def apply(self, rpc):
+        raw = base64.b64decode(self.job["plan"], validate=True)
+        if hashlib.sha256(raw).hexdigest() != self.job["digest"]:
+            raise ValueError("Plan mismatch")
+        saved = ROOT / "saved.plan"
+        saved.write_bytes(raw)
+        resize = None
+        if self.job.get("template") and self.job["intent"] == "plan" and self.job["template"].endswith("-kubespray"):
+            self.phase("SHOW")
+            doc = json.loads(self.capture("terraform", "show", "-json", str(saved)))
+            removed = removed_workers(doc)
+            if removed:
+                old = inventory_contract(doc["prior_state"]["values"]["outputs"])
+                resize = self.host_files(rpc("resize", {**self.lease(), **old, "removed": removed}))
+                self.maintenance(*resize, "resize_check")
+        self.phase("APPLY")
+        try:
+            self.stream("terraform", "apply", "-input=false", "-no-color", str(saved))
+        finally:
+            rescue = self.cwd / "errored.tfstate"
+            if rescue.is_file() and not rescue.is_symlink() and rescue.stat().st_size <= LIMIT:
+                self.result["rescue"] = base64.b64encode(rescue.read_bytes()).decode()
+
+        if resize:
+            self.maintenance(*resize, "resize_cleanup")
+
+    # --- host configuration ----------------------------------------------------------------------
+
+    def configure(self, rpc):
+        """Report the stack's hosts; the plugin answers with the stages to run on them (or none)."""
+        self.phase("OUTPUTS")
+        outputs = json.loads(self.capture("terraform", "output", "-json", "-no-color"))
+        plan = rpc("outputs", {**self.lease(), **inventory_contract(outputs)})
+        if plan.get("refused"):
+            raise ValueError(plan["refused"])
+        if not plan.get("stages"):
+            return
+        inventory, ansible = self.host_files(plan)
+        if self.job["intent"] == "upgrade":
+            self.kubespray(plan["kubespray"], inventory, ansible, upgrade=True)
+            return
+        if plan["stages"] == [self.job["intent"]]:
+            self.maintenance(inventory, ansible, self.job["intent"])
+            return
         if "ansible" in plan["stages"]:
             self.phase("ANSIBLE")
             self.stream(
@@ -307,8 +356,51 @@ class Job:
             )
         if "kubespray" in plan["stages"]:
             self.kubespray(plan["kubespray"], inventory, ansible)
+            self.cwd = ROOT
+            self.stream("ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / "gpu.yml"),
+                        extra=ansible, timeout=TIMEOUTS["ansible"])
 
-    def kubespray(self, release, inventory, ansible):
+        if plan.get("agent"):
+            self.phase("AGENT")
+            self.enroll(rpc, plan, inventory, ansible)
+
+    def enroll(self, rpc, plan, inventory, ansible):
+        # Credentials stay out of inventory, process arguments, log streams and the finish payload.
+        from tempfile import TemporaryDirectory
+
+        nodes = rpc("enroll", self.lease())
+        hosts = plan["inventory"]["all"]["hosts"]
+        cluster = bool(plan.get("workload_image"))
+        expected = {name for name, host in hosts.items() if host.get("xgpu_training")}
+        if not nodes or set(nodes) != expected:
+            raise ValueError("Unexpected enrollment response")
+        tokens = [node["token"] for node in nodes.values() if node["token"]]
+        previous = self.log.redact
+        mask = redactor(tokens + [base64.b64encode(t.encode()).decode() for t in tokens])
+        self.log.redact = lambda line: previous(mask(line))
+        with TemporaryDirectory(dir=ROOT) as temp:
+            folder = Path(temp)
+            for name, info in nodes.items():
+                token = info["token"]
+                if token:
+                    (folder / f"{name}.env").write_text(
+                        f"XGPU_BACKEND_URL={plan['agent']['tower']}\nXGPU_SERVER_TOKEN={token}\n"
+                        f"XGPU_RUNNER={'native' if cluster else 'docker'}\nXGPU_GPUS=auto\n"
+                        "XGPU_CAPABILITIES=batch-inference,image-generation,lora-finetune,inference-server\n"
+                    )
+                if info["collector"]:
+                    (folder / f"{name}.json").write_text(json.dumps(info["collector"]))
+                hosts[name].update(xgpu_server_id=info["server_id"], xgpu_deliver=bool(token),
+                                   xgpu_otel_enabled=bool(info["collector"]), xgpu_delivery_dir=str(folder))
+            inventory.write_text(json.dumps(plan["inventory"]))
+            self.stream(
+                "ansible-playbook", "-i", str(inventory), str(TEMPLATES / "ansible" / ("pods.yml" if cluster else "enroll.yml")),
+                extra={**ansible, "ANSIBLE_ROLES_PATH": str(TEMPLATES / "ansible" / "roles")},
+                timeout=TIMEOUTS["ansible"],
+            )
+        self.result["registered"] = True
+
+    def kubespray(self, release, inventory, ansible, *, upgrade=False):
         """Kubespray at the pinned tag, in its own virtualenv (it pins its own Ansible)."""
         self.phase("KUBESPRAY")
         self.cwd = ROOT
@@ -317,13 +409,28 @@ class Job:
         venv = ROOT / "kubespray-venv" / "bin"
         self.stream(str(venv / "pip"), "install", "-q", "--no-cache-dir", "-r", "kubespray/requirements.txt", timeout=900)
         self.cwd = ROOT / "kubespray"
+        if upgrade:
+            defaults = self.cwd / "roles/kubespray-defaults/defaults/main/main.yml"
+            version = re.search(r"""^kube_version:\s*["']?v?(\d+\.\d+\.\d+)["']?\s*(?:#.*)?$""", defaults.read_text(), re.MULTILINE)
+            if not version:
+                raise ValueError("Unable to determine Kubernetes version from this Kubespray release")
+            self.log.write(f"Upgrade via {release['version']} to Kubernetes {version[1]}")
+            self.cwd = ROOT
+            self.maintenance(inventory, ansible, "upgrade", target_version=version[1])
+            self.cwd = ROOT / "kubespray"
+            self.phase("KUBESPRAY")
         group_vars = TEMPLATES / "kubespray" / "group_vars"
         self.stream(
-            str(venv / "ansible-playbook"), "-i", str(inventory), "cluster.yml", "--become",
+            str(venv / "ansible-playbook"), "-i", str(inventory), "upgrade-cluster.yml" if upgrade else "cluster.yml", "--become",
+            *(["-e", "serial=1"] if upgrade else []),
             "-e", "@" + str(group_vars / "all.yml"), "-e", "@" + str(group_vars / "k8s_cluster.yml"),
             extra={**ansible, "PATH": str(venv) + ":" + self.env["PATH"]},
             timeout=TIMEOUTS["kubespray"],
         )
+
+        if upgrade:
+            self.cwd = ROOT
+            self.maintenance(inventory, ansible, "verify_upgrade", target_version=version[1])
 
     def lease(self):
         return {"id": self.job["id"], "lease": self.job["lease"]}
@@ -332,10 +439,10 @@ class Job:
         job = self.job
         sha = self.checkout_template() if job.get("template") else self.checkout_git()
         self.init()
-        if job["intent"] == "configure":
+        if job["intent"] in ("configure", *MAINTENANCE):
             self.configure(rpc)
         elif job["plan"]:
-            self.apply()
+            self.apply(rpc)
             if job.get("template"):
                 self.configure(rpc)
         else:

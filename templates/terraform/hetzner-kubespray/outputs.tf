@@ -21,6 +21,17 @@ output "inventory" {
         sku             = s.server_type
       }
     ],
+    [
+      for k, s in hcloud_server.extra_worker : {
+        name            = s.name
+        external_uid    = "hcloud-${s.id}"
+        address         = s.ipv4_address
+        private_address = cidrhost(local.subnet, 256 + 200 * local.extra_workers[k].slot + local.extra_workers[k].index)
+        role            = "worker"
+        slot            = local.extra_workers[k].slot
+        sku             = s.server_type
+      }
+    ],
   )
 }
 

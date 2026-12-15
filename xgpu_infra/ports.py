@@ -5,7 +5,7 @@ The inventory store port lives in ``xgpu_infra.store``; it is re-exported here f
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
@@ -34,6 +34,7 @@ class CoreImportResult:
     server_id: int
     management_mode: str
     agent_token_issued: bool = False
+    agent_token: str | None = field(default=None, repr=False, compare=False)
     lifecycle: str | None = None  # Core's lifecycle_state of the server after the import
 
 
@@ -120,6 +121,7 @@ class HttpCoreInventoryAdapter:
             created=bool(body["created"]),
             server_id=int(body["server"]["id"]),
             management_mode=str(body["server"]["management_mode"]),
+            agent_token=body.get("agent_token"),
             agent_token_issued=body.get("agent_token") is not None,
             lifecycle=body["server"].get("lifecycle_state"),
         )
