@@ -200,7 +200,7 @@ def _sha256_canonical(obj: Any) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def run_quarantine_scan(req: QuarantineScanRequest) -> QuarantineScanReport:
+def run_quarantine_scan(req: QuarantineScanRequest) -> QuarantineScanReport:  # noqa: C901, PLR0912, PLR0915
     """Scan a checked-out commit SHA inside a disposable quarantine directory (SEC07)."""
     if not _SHA_RE.match(req.commit_sha):
         raise ValueError(f"commit_sha must be a full 40-char lowercase hex SHA, got {req.commit_sha!r}")

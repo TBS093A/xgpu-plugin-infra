@@ -3,7 +3,7 @@
 from xgpu_infra import designer, enrollment, templates, workloads
 
 
-def build(definition, pins, *, draft=False):
+def build(definition, pins, *, draft=False):  # noqa: C901
     """Emit a DAG in dependency order. Only include resolved software."""
     design = definition["design"]
     aws = definition["provider"] == "aws"

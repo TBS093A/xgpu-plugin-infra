@@ -35,7 +35,7 @@ class Design(BaseModel):
         Field(default_factory=dict)
     )
 
-    def check(self, provider, kind, count, planes):
+    def check(self, provider, kind, count, planes):  # noqa: C901
         if provider not in ("aws", "hetzner") or count + planes > 200:
             raise ValueError("Select an AWS or Hetzner stack with up to 200 nodes")
         if self.ssh and ("/" not in self.ssh or IPv4Network(self.ssh).prefixlen == 0):

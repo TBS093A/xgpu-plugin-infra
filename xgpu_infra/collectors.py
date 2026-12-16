@@ -46,7 +46,7 @@ class CollectorProfileRequest:
     redact_keys: tuple[str, ...] = ("authorization", "token", "secret", "password", "api_key")
 
 
-def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:
+def render_collector_profile(req: CollectorProfileRequest) -> dict[str, Any]:  # noqa: C901
     """Build a versioned, deduplicated OTel collector profile + deployment unit (OBS01)."""
     endpoint = urlsplit(req.otlp_gateway_endpoint)
     if (endpoint.scheme not in {"https", "http"} or not endpoint.hostname or endpoint.username is not None

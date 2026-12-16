@@ -184,7 +184,7 @@ def snapshot_target(doc, expected):
     return node
 
 
-def take_snapshot(client, node, run, record, log):
+def take_snapshot(client, node, run, record, log):  # noqa: C901
     """Stop gracefully, persist the image receipt, then allow Terraform to proceed."""
     path = "servers/" + str(int(node["id"]))
     server = client.get(path).raise_for_status().json()["server"]

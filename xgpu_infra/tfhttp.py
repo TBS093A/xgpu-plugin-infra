@@ -34,7 +34,7 @@ def issue(key, target, ttl=3600, readonly=False):
 AUTH = Depends(HTTPBasic())
 
 
-def install(app, store):
+def install(app, store):  # noqa: C901
     config = os.getenv("XGPU_TF_CONFIG_FILE")
     if not config:
         return

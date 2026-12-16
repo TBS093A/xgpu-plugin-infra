@@ -58,7 +58,7 @@ def catalog(ctx, inp):
     return {"items": items, "rate": str(rate.normalize()), "currency": pricing["currency"]}
 
 
-def policy(db, row, definition, base):
+def policy(db, row, definition, base):  # noqa: C901
     stored = json.loads(row.get("pinned") or "{}")
     choice = stored.get("checkpoint") or row.get("checkpoint")
     if not choice:

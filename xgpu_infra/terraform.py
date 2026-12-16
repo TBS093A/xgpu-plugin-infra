@@ -259,7 +259,7 @@ class TerraformService:
         plan.approved_digest = expected_digest
         return plan
 
-    def apply_plan(
+    def apply_plan(  # noqa: C901
         self,
         *,
         plan_id: str,

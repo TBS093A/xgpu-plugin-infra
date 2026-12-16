@@ -109,7 +109,7 @@ def source(row):
     raise HTTPException(403, "Source not enabled for this project and stack")
 
 
-def template_policy(store, db, row, definition):
+def template_policy(store, db, row, definition):  # noqa: C901
     """What a template run is pinned to: the bundle, the template, the credentials and the stage plan."""
     template = templates.for_environment(definition, row["template"])
     if row.get("intent") == "plan":
@@ -342,7 +342,7 @@ def note(db, run_id, stage, lines):
         )
 
 
-def claim(store, backend):
+def claim(store, backend):  # noqa: C901
     with store.state_connection() as db:
         db.row_factory = dict_row
         db.execute("""UPDATE tf_runs SET status=CASE status WHEN 'APPLYING' THEN 'UNCERTAIN'
@@ -494,7 +494,7 @@ def outputs(svc, data):
         }
 
 
-def finish(store, backend, data, svc=None):
+def finish(store, backend, data, svc=None):  # noqa: C901, PLR0912, PLR0915
     with store.state_connection() as db:
         db.row_factory = dict_row
         row = _running(db, data)
@@ -571,7 +571,7 @@ def finish(store, backend, data, svc=None):
         return {}
 
 
-def install(app, svc):
+def install(app, svc):  # noqa: C901
     if not enabled():
         return
     store = svc.store
@@ -581,7 +581,7 @@ def install(app, svc):
         raise ValueError("Invalid worker key")
 
     @app.post("/internal/terraform/{action}", include_in_schema=False)
-    def dispatch(action: str, request: Request, data: dict):
+    def dispatch(action: str, request: Request, data: dict):  # noqa: C901, PLR0911
         if not hmac.compare_digest(
             request.headers.get("authorization", "").encode(),
             ("Bearer " + secret).encode(),

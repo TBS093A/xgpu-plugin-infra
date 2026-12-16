@@ -18,6 +18,7 @@ env:
   FAIL_SEVERITIES: CRITICAL
   GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
   TRIVY_IMAGE: aquasec/trivy:0.75.0
+  COVERAGE_MIN: "67"   # line coverage of xgpu_infra without PostgreSQL/S3 (70% on 2026-12-17): raise it as coverage grows, never lower it
 
 jobs:
   ci-policy:
@@ -148,8 +149,12 @@ jobs:
         run: |
           set -uo pipefail
           rc=0
-          pip install -r requirements.txt pytest && python -m pytest -q tests || rc=$?
+          pip install -r requirements.txt pytest pytest-cov \
+            && python -m pytest -q --cov=xgpu_infra --cov-report=xml:coverage.xml --cov-report=term tests || rc=$?
           python3 ci-gate.py result unit-tests "$rc" "pytest suite"
+      - name: coverage floor
+        if: ${{ !cancelled() }}
+        run: python3 ci-gate.py coverage coverage.xml --min "$COVERAGE_MIN"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -247,7 +252,7 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false, sparse-checkout: build-pr-comment.py, sparse-checkout-cone-mode: false }
+        with: { persist-credentials: false, sparse-checkout: "build-pr-comment.py\n.github/ci-gates.json", sparse-checkout-cone-mode: false }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { pattern: gate-*, path: gates }
       - name: Merge verdicts and render the table

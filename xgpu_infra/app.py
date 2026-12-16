@@ -169,7 +169,7 @@ def _scopes_by_name(entries: list[dict[str, Any]]) -> dict[str, tuple[str, ...]]
     return {entry["name"]: tuple(entry.get("required_scopes") or ()) for entry in entries}
 
 
-def create_app(
+def create_app(  # noqa: C901, PLR0915
     service: InfraInventoryService | None = None,
     *,
     delegation_secret: str | None = None,

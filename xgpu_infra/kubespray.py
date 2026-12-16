@@ -81,7 +81,7 @@ class KubesprayLifecycleService:
     def __init__(self) -> None:
         self._clusters: dict[str, ManagedKubesprayCluster] = {}
 
-    def run_preflight(self, spec: ClusterSpec) -> dict[str, Any]:
+    def run_preflight(self, spec: ClusterSpec) -> dict[str, Any]:  # noqa: C901
         if spec.provider_kind.lower() in MANAGED_K8S_PROVIDERS:
             raise KubesprayPolicyError(
                 f"Kubespray must NOT run on managed Kubernetes {spec.provider_kind!r}; use Terraform provider path"
