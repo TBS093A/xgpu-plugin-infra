@@ -356,7 +356,7 @@ class ProjectCloud:
                 row["monthly_net"] = format(Decimal(row["monthly_net"] or "0") + Decimal(price), "f")
         return list(grouped.values())
 
-    def definition(self, pid: int, spec: Environment) -> dict[str, Any]:
+    def definition(self, pid: int, spec: Environment) -> dict[str, Any]:  # noqa: C901
         snapshot = next(
             ((meta, items) for meta, items in self._snapshots(pid) if meta["profile"] == spec.profile), None
         )

@@ -1,0 +1,14 @@
+# ruff's default rules (E4, E7, E9, F), plus the size and complexity of functions:
+# C901 (cyclomatic complexity > 10), PLR0911 (> 6 returns), PLR0912 (> 12 branches),
+# PLR0915 (> 50 statements). Functions over the limits when these rules landed carry a
+# `# noqa: <code>` on their `def` line: that is the baseline. New code stays under the limits;
+# split a function rather than adding a noqa, and drop its noqa when you do.
+[lint]
+select = ["E4", "E7", "E9", "F", "C901", "PLR0911", "PLR0912", "PLR0915"]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.per-file-ignores]
+# A test reads top to bottom as one scenario: the limits apply to the plugin's code.
+"tests/**" = ["C901", "PLR0911", "PLR0912", "PLR0915"]

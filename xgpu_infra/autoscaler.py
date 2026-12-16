@@ -204,7 +204,7 @@ class FleetReconciler:
             return str(result["instance"]["instance_id"])
         raise RuntimeError("CloudLifecycleService is required to provision hosts")
 
-    def reconcile_pool(
+    def reconcile_pool(  # noqa: C901, PLR0912, PLR0915
         self,
         *,
         policy: FleetPoolPolicy,

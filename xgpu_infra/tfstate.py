@@ -150,7 +150,7 @@ class Backend:
             raise ValueError("Separate signing and storage keys required")
         self.objects = Objects(cfg)
 
-    def transact(
+    def transact(  # noqa: C901, PLR0912, PLR0915
         self,
         target,
         action,

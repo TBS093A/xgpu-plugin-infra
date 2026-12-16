@@ -23,7 +23,7 @@ class Requirements(BaseModel):
     search: str = Field(default="", max_length=100)
 
 
-def sync(ctx, inp):
+def sync(ctx, inp):  # noqa: C901
     """Only subscribe the selected project's effective connection, never another tenant."""
     cloud, pid = ctx.cloud, ctx.project_id
     regions = {
