@@ -41,6 +41,13 @@ strong{font-size:21px;display:block}b{color:#e4d3ff}small{display:block}article,
 .block .row{flex-wrap:nowrap;gap:7px;font-size:12px}.block{grid-template-columns:minmax(0,1fr);grid-template-rows:23px 20px 19px}.block i{color:#98e3cf;line-height:0}.block:active{cursor:grabbing;z-index:2}
 .block:disabled{opacity:1;cursor:default}
 .block[data-block=edge]{border-color:#d5a976}.block[data-block=worker],.block[data-block=vps]{border-color:#b294d5}
+.tfLegend,.tfExtras{margin-top:14px;font-size:12px;gap:14px}
+.present{--tf:90,224,177}.missing{--tf:255,118,136}.warn{--tf:255,189,86}
+.tfLegend span,.tfCount{color:rgb(var(--tf))}
+.tfChip{padding:7px 12px;border-radius:8px;background:#243137;border:1px solid transparent}
+.board .block.tfGlow,.tfChip.tfGlow,.node.tfGlow{border-color:rgba(var(--tf),.79);box-shadow:0 7px 17px -3px rgba(var(--tf),.46),0 0 8px rgba(var(--tf),.14)}
+.tfCount{font:600 11px/1.5 system-ui;white-space:nowrap;margin-left:6px}
+.block .tfCount{position:absolute;bottom:-10px;right:9px;padding:1px 7px;background:#182225;border:1px solid rgba(var(--tf),.6);border-radius:8px}
 .block.active{outline:2px solid var(--a);outline-offset:3px}
 .notice{color:#ecd1a3;font-size:13px;margin:12px 0 0}
 .fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:10px;margin-top:12px}
@@ -309,7 +316,55 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       '"/></svg>'
     );
   }
-  function chart(d, editable = false) {
+  const poolKey = (p) => p.slot ? 'pool' + p.slot : p.role;
+  function stackState(d) {
+    const stacks = d.terraform || [];
+    return stacks.find((r) => r.stack === 'main') || (stacks.length === 1 ? stacks[0] : null);
+  }
+  function componentStates(d, r) {
+    if (!r?.managed || !r.components) return {};
+    const aws = d.provider === 'aws', nat = aws && d.design?.mode === 'nat';
+    const expected = { firewall: 1, key: 1 };
+    if (aws || d.kind === 'kubespray' || d.design?.mode === 'private_lan') Object.assign(expected, { network: 1, subnet: 1 });
+    if (aws) expected.internet = 1;
+    if (nat) Object.assign(expected, { edge: 1, nat: 1, jump: 1 });
+    for (const p of pools(d)) expected[poolKey(p)] = p.count;
+    const states = {};
+    for (const key of new Set([...Object.keys(expected), ...Object.keys(r.components)])) {
+      const { count = 0, tainted = 0 } = r.components[key] || {};
+      const target = expected[key] || 0;
+      const tone = tainted ? 'warn' : !count ? 'missing' : count === target ? 'present' : 'warn';
+      states[key] = { tone, text: count + '/' + target + (tainted ? ' · ' + tainted + ' tainted' : '') };
+    }
+    return Object.values(states).some((item) => item.tone !== 'present') ? states : {};
+  }
+  const glow = (state) => state ? ' tfGlow ' + state.tone : '';
+  const countLabel = (state) => state ? '<span class="tfCount">' + e(state.text) + '</span>' : '';
+  function componentBar(states, mapped, stack) {
+    if (!Object.keys(states).length) return '';
+    const labels = { key: 'SSH key', firewall: 'Firewall', network: 'Network', subnet: 'Subnet',
+      internet: 'Internet gateway', nat: 'NAT gateway', jump: 'Bastion', edge: 'Public subnet' };
+    const legend = '<div class="row tfLegend"><small>Terraform · ' + e(stack) + ' · recorded / expected</small>' +
+      '<span class="present">● In state</span><span class="warn">● Partial or tainted</span>' +
+      '<span class="missing">● Missing</span></div>';
+    return legend + '<div class="row tfExtras">' + Object.entries(states).filter(([k]) => !mapped.includes(k))
+      .map(([k, state]) => '<div class="tfChip' + glow(state) + '">' + e(labels[k] || k) + ' ' + countLabel(state) + '</div>').join('') + '</div>';
+  }
+  function removalControl(d) {
+    const rows = d.terraform || [];
+    if (!rows.length) return btn('destroy', 'Plan removal', 'danger');
+    return rows.map((r) => {
+      const name = rows.length > 1 ? r.stack + ' · ' : '';
+      if (r.check === 'uncertain' && !r.recovery)
+        return '<small>' + name + 'Removal blocked. Verify the failed run, state lock and rescue copy first.</small>';
+      if (r.check === 'busy') return '<small>' + name + 'Wait for the active operation or lock to finish.</small>';
+      if (r.managed === 0 || r.serial == null) return '';
+      if (r.managed == null) return '<small>State unreadable. Refresh before planning removal.</small>';
+      const partial = Object.keys(componentStates(d, r)).length || r.recovery;
+      return btn('destroy', name + (partial ? 'Plan partial removal' : 'Plan removal'), 'danger', r.stack);
+    }).join('');
+  }
+  function chart(d, editable = false, states = {}) {
     const net = d.design,
       aws = d.provider === 'aws',
       nat = net.mode === 'nat',
@@ -392,6 +447,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       )
       .join('');
     return (
+      componentBar(states, boxes.map((b) => b.id), stackState(d)?.stack) +
       '<div class="boardScroll"><div class="board" id="board" style="height:' +
       height +
       'px"><svg width="760" height="' +
@@ -403,7 +459,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         .map(
           (b) =>
             '<button class="block ' +
-            (editable && part === b.id ? 'active' : '') +
+            (editable && part === b.id ? 'active' : '') + glow(states[b.id]) +
             '" style="left:' +
             b.x +
             'px;top:' +
@@ -420,7 +476,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
             e(b.line) +
             '</b><small>' +
             e(b.detail) +
-            '</small></button>',
+            '</small>' + countLabel(states[b.id]) + '</button>',
         )
         .join('') +
       '</div></div>'
@@ -734,13 +790,14 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       '</pre></details>'
     );
   }
-  function diagram(d, t, hosts = []) {
+  function diagram(d, t, hosts = [], stack = null) {
+    const states = componentStates(d, stack);
     if (d.design)
-      return chart(d) + (hosts.length ? '<div class="fleet">' + hosts.map(hostTile).join('') + '</div>' : '');
+      return chart(d, false, states) + (hosts.length ? '<div class="fleet">' + hosts.map(hostTile).join('') + '</div>' : '');
     const groups = t?.topology?.groups || [],
       links = t?.topology?.links || [];
-    const node = (icon, title, sub) =>
-      `<div class="node"><span class="icon">${icon}</span><div>${e(title)}<small>${e(sub)}</small></div></div>`;
+    const node = (icon, title, sub, state) =>
+      `<div class="node${glow(state)}"><span class="icon">${icon}</span><div>${e(title)}<small>${e(sub)}</small>${countLabel(state)}</div></div>`;
     const edge = '<div class="edge"></div>';
     let html =
       '<div class="branch">' +
@@ -753,7 +810,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
             node(
               '▤',
               p.count + ' × ' + (p.type.sku || 'Select instance'),
-              groups.find((g) => g.role === p.role)?.label || p.role,
+              groups.find((g) => g.role === p.role)?.label || p.role, states[poolKey(p)],
             ) +
             (members.length ? '<div class="fleet">' + members.map(hostTile).join('') + '</div>' : '') +
             '</div>'
@@ -765,10 +822,11 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     for (const g of groups.filter((g) => g.kind !== 'pool').reverse())
       html =
         '<div class="zone">' +
-        node(g.kind === 'firewall' ? '◇' : '⌘', g.label, g.detail || g.kind) +
+        node(g.kind === 'firewall' ? '◇' : '⌘', g.label, g.detail || g.kind, states[g.id]) +
         html +
         '</div>';
     return (
+      componentBar(states, [...pools(d).map(poolKey), ...groups.map((g) => g.id)], stack?.stack) +
       '<div class="canvas">' +
       node('☁', d.provider || t?.provider || 'Git', d.location || d.profile || 'Select region') +
       edge +
@@ -807,13 +865,13 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     const rows = d.terraform.length ? d.terraform : [{ stack: 'main', check: 'unchecked' }];
     return rows.map((r) => {
       const known = r.managed != null;
-      const partial = r.managed && r.nodes != null && r.nodes !== d.nodes;
+      const partial = Object.keys(componentStates(d, r)).length > 0 || (r.managed && r.nodes != null && r.nodes !== d.nodes);
       const label = r.serial == null ? 'No state' : !known ? 'State unreadable' :
         r.managed === 0 ? 'Not deployed' : partial ? 'Partial · ' + r.nodes + '/' + d.nodes + ' nodes' :
         'Deployed · ' + r.managed + ' managed';
       const time = r.checked_at ? new Date(r.checked_at) : null;
       const stale = time && Date.now() - time.getTime() > 3600000;
-      const [check, tone] = checks[r.check] || checks.unknown;
+      const [check, tone] = r.recovery ? ['Removal available', 'warn'] : checks[r.check] || checks.unknown;
       return '<div class="row tfRow"><small>' + e(r.stack) +
         (r.serial == null ? '' : ' · tfstate #' + e(r.serial)) + '</small>' +
         badge(label, partial ? 'warn' : r.managed ? '' : 'neutral') +
@@ -826,7 +884,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     mode = 'overview';
     clearTimeout(timer);
     header(
-      'Infrastructure · 1.27.2',
+      'Infrastructure · 1.28.0',
       btn('refresh', 'Refresh') + (ctx.aggregate ? '' : btn('new', '+ Create', 'primary')),
     );
     const hosts = projects.flatMap((p) => p.output?.machines || []);
@@ -867,7 +925,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         e(money(d.monthly_net, d.currency)) +
         ' / mo est.</b></header>' +
         terraformStatus(d) +
-        diagram(d, t, machines) +
+        diagram(d, t, machines, stackState(d)) +
         '<div id="nodePanel"></div>';
       if (!ctx.aggregate)
         html +=
@@ -886,7 +944,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
               : '') +
           '</div>' +
           (t?.id === 'hetzner-vps' && d.nodes === 1 && d.consumer === 'core' ? btn('snapshots', 'Snapshots') : '') +
-          btn('destroy', 'Plan removal', 'danger') +
+          removalControl(d) +
           '</footer>';
       html += '</section>';
       if (runs.length)
@@ -1286,7 +1344,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       d = plan ? draft : current().d;
     const previous = plan
       ? source
-      : current().p.output.runs.find((r) => r.environment === d.name) ||
+      : current().p.output.runs.find((r) => r.environment === d.name && (!params.stack || r.stack === params.stack)) ||
         templates.find((t) => t.provider === d.provider && t.kind === d.kind);
     if (!previous) throw Error('No matching template or Git source.');
     const body = {
@@ -1299,6 +1357,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
       ...params,
     };
     if (!previous.repo && previous.template) body.template = previous.template;
+    if (params.recovery) {
+      if (body.repo) throw Error('Review the original template before removing this stack.');
+      body.template = params.recovery.template;
+    }
     if (plan) Object.assign(body, specFields(d));
     await write('launch', body);
     await inspect(body.request);
@@ -1321,7 +1383,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     log = log.slice(-1500);
     if (data.status !== run.status) run = (await read('tf_runs')).items.find((x) => x.id === run.id) || run;
     header(run.environment + ' · ' + run.intent, btn('back', 'Overview') + btn('poll', 'Refresh'));
-    const active = ['QUEUED', 'PLANNING', 'APPROVED', 'APPLYING', 'CONFIGURING'].includes(data.status);
+    const active = ['REMOVAL_QUEUED', 'REMOVAL_PLANNING', 'QUEUED', 'PLANNING', 'APPROVED', 'APPLYING', 'CONFIGURING'].includes(data.status);
     const approve =
       (run.needs_core || run.needs_route || run.needs_image) && run.status === 'REVIEW'
         ? '<small>Plan only. ' +
@@ -1344,6 +1406,7 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
         '</small></header><p>' +
         e(run.events) +
         '</p>' +
+        (run.partial_removal ? '<p class="muted">Partial removal · Review each deletion against the provider. Only tracked resources can be removed. Approval also acknowledges the failed apply.</p>' : '') +
         (run.preview ? '<pre>' + e(run.preview) + '</pre>' : '') +
         '<footer><small>' +
         e(run.expires ? 'Plan expires ' + new Date(run.expires).toLocaleString() : '') +
@@ -2448,7 +2511,10 @@ tr[data-idx]{cursor:pointer}tr[data-idx]:hover{background:#3a424c}summary{cursor
     checkpoint: () => launch('destroy', { checkpoint: 'save' }),
     restoreFull: (snapshot_run) => launch('plan', { checkpoint: 'restore', snapshot_run }),
     restoreFast: (snapshot_run) => launch('plan', { checkpoint: 'fast', snapshot_run }),
-    destroy: () => launch('destroy'),
+    destroy: (stack) => {
+      const r = current().d.terraform?.find((x) => x.stack === stack);
+      return launch('destroy', r ? { stack: r.stack, ...(r.recovery ? { recovery: r.recovery } : {}) } : {});
+    },
     health: () => launch('health'),
     backup: () => launch('backup'),
     configure: () => launch('configure'),
