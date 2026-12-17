@@ -18,6 +18,7 @@ env:
   FAIL_SEVERITIES: CRITICAL
   GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
   TRIVY_IMAGE: aquasec/trivy:0.75.0
+  COVERAGE_MIN: "68"              # line coverage of xgpu_infra (71% on 2026-12-15, SQLite + PostgreSQL): raise it as coverage grows, never lower it
 
 jobs:
   ci-policy:
@@ -29,6 +30,11 @@ jobs:
         with: { persist-credentials: false }
       - name: audit workflow trust boundaries & SHA pinning
         run: python3 ci-gate.py ci-policy .github/workflows
+      - name: shared CI scripts equal TBS093A/xgpu-ci at the pinned commit (.github/ci-shared.lock)
+        run: |
+          rc=0; detail=$(python3 ci-shared.py verify) || rc=$?
+          echo "$detail"
+          python3 ci-gate.py result shared-ci "$rc" "$detail"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -135,9 +141,21 @@ jobs:
           if-no-files-found: ignore
 
   unit-tests:
-    name: tests (pytest)
+    name: tests (pytest, SQLite and PostgreSQL stores)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # the production store: without it every [postgres] case of store_factory is skipped
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: xgpu
+          POSTGRES_PASSWORD: xgpu
+          POSTGRES_DB: infra_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U xgpu"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
@@ -145,16 +163,27 @@ jobs:
         with:
           python-version: "3.12"
       - name: pytest suite
+        env:
+          TEST_INFRA_DSN: postgresql://xgpu:xgpu@localhost:5432/infra_test
+          PGPASSWORD: xgpu
         run: |
           set -uo pipefail
           rc=0
-          pip install -r requirements.txt pytest && python -m pytest -q tests || rc=$?
-          python3 ci-gate.py result unit-tests "$rc" "pytest suite"
+          # the schema provision.sql creates in production; the store only ever writes inside it
+          psql -h localhost -U xgpu -d infra_test -c "CREATE SCHEMA IF NOT EXISTS xgpu_infra" || rc=$?
+          pip install -r requirements.txt pytest pytest-cov \
+            && python -m pytest -q --cov=xgpu_infra --cov-report=xml --cov-report=term tests || rc=$?
+          python3 ci-gate.py result unit-tests "$rc" "pytest suite (SQLite + PostgreSQL)"
+      - name: coverage floor
+        if: ${{ !cancelled() }}
+        run: python3 ci-gate.py coverage coverage.xml --min "$COVERAGE_MIN"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: gate-unit-tests
-          path: gate-results.json
+          path: |
+            gate-results.json
+            coverage.xml
           if-no-files-found: ignore
 
   manifest-contract:
@@ -247,7 +276,7 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false, sparse-checkout: build-pr-comment.py, sparse-checkout-cone-mode: false }
+        with: { persist-credentials: false, sparse-checkout: "build-pr-comment.py\n.github/ci-gates.json", sparse-checkout-cone-mode: false }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { pattern: gate-*, path: gates }
       - name: Merge verdicts and render the table
