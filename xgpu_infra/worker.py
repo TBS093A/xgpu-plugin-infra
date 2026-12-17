@@ -141,6 +141,39 @@ def inventory_contract(outputs):
     return {"inventory": hosts, "network": network}
 
 
+def check_placement(doc, token, log):
+    """Check only new Hetzner capacity. Never block removal or in-place edits."""
+    requests = {}
+    for item in doc.get("resource_changes", []):
+        change = item["change"]
+        if item["type"] != "hcloud_server" or "create" not in change["actions"]:
+            continue
+        after = change.get("after") or {}
+        sku, location = after.get("server_type"), after.get("location")
+        if not sku or not location:
+            raise ValueError("Missing server type or location in the Hetzner plan. Replan before applying.")
+        requests.setdefault(sku, set()).add(location)
+    if not requests:
+        return
+    unavailable = []
+    with httpx.Client(base_url="https://api.hetzner.cloud/v1/", timeout=10, trust_env=False,
+                      headers={"Authorization": "Bearer " + token}) as client:
+        for sku, locations in sorted(requests.items()):
+            try:
+                response = client.get("server_types", params={"name": sku}).raise_for_status()
+                offers = {loc["name"]: loc["available"] for item in response.json()["server_types"]
+                          if item["name"] == sku for loc in item["locations"]}
+            except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                raise ValueError("Hetzner availability check failed before apply. Refresh and replan.") from None
+            for location in sorted(locations):
+                if offers.get(location) is not True:
+                    unavailable.append(f"{sku} in {location}")
+    if unavailable:
+        raise ValueError("Hetzner capacity unavailable for " + ", ".join(unavailable)
+                         + ". No apply started. Choose an available type or retry later with a new plan.")
+    log("Hetzner reports the requested server types available. Capacity is not reserved.")
+
+
 def snapshot_target(doc, expected):
     nodes = [r for r in doc.get("resource_changes", []) if r["type"] == "hcloud_server"]
     if len(nodes) != 1 or nodes[0]["change"]["actions"] != ["delete"]:
@@ -238,9 +271,15 @@ class Job:
         timer = threading.Timer(timeout, proc.kill)
         timer.start()
         try:
+            placement_error = False
             for line in proc.stdout:
                 self.log.write(line)
+                if cmd[:2] == ("terraform", "apply") and "resource_unavailable" in line:
+                    placement_error = True
             code = proc.wait()
+            if code and placement_error:
+                self.log.write("Provider declined placement. Some resources may already exist. "
+                               "Reconcile state before replanning with another type or retrying later.")
         finally:
             timer.cancel()
         if code not in ok:
@@ -373,10 +412,13 @@ class Job:
         saved = ROOT / "saved.plan"
         saved.write_bytes(raw)
         resize = None
-        if self.job.get("template") and self.job["intent"] == "plan" and self.job["template"].endswith("-kubespray"):
+        template = self.job.get("template") or ""
+        if self.job["intent"] == "plan" and (template.endswith("-kubespray") or template == "hetzner-vps"):
             self.phase("SHOW")
             doc = json.loads(self.capture("terraform", "show", "-json", str(saved)))
-            removed = removed_workers(doc)
+            if template.startswith("hetzner-"):
+                check_placement(doc, self.env["HCLOUD_TOKEN"], self.log.write)
+            removed = removed_workers(doc) if template.endswith("-kubespray") else []
             if removed:
                 old = inventory_contract(doc["prior_state"]["values"]["outputs"])
                 resize = self.host_files(rpc("resize", {**self.lease(), **old, "removed": removed}))
@@ -439,7 +481,18 @@ class Job:
         # Credentials stay out of inventory, process arguments, log streams and the finish payload.
         from tempfile import TemporaryDirectory
 
-        nodes = rpc("enroll", self.lease())
+        try:
+            nodes = rpc("enroll", self.lease())
+        except httpx.HTTPStatusError as exc:
+            hint = {
+                403: "Verify project access and token scopes servers:write and infra:import",
+                409: "Verify the Tower route and enrollment settings",
+                503: "Configure XGPU_CORE_URL and XGPU_CORE_TOKEN on Infra",
+                502: "Check Core import availability and host registration",
+            }.get(exc.response.status_code)
+            if hint:
+                raise ValueError(f"{hint}. Retry Configure hosts on the existing deployment.") from None
+            raise
         hosts = plan["inventory"]["all"]["hosts"]
         cluster = bool(plan.get("workload_image"))
         expected = {name for name, host in hosts.items() if host.get("xgpu_training")}
