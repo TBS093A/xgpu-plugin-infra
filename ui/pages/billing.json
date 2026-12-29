@@ -15,7 +15,8 @@
         ],
         "operation": "infra.workspace_ui",
         "operations": [
-          "infra.billing"
+          "infra.billing",
+          "infra.finops_report"
         ],
         "actions": [
           {
