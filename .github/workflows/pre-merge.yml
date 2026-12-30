@@ -46,7 +46,7 @@ jobs:
             --format json --output /src/trivy-config-report.json \
             --severity HIGH,CRITICAL /src
           python3 ci-gate.py trivy-config trivy-config-report.json --name iac --fail-on "$FAIL_SEVERITIES"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gate-iac
@@ -71,7 +71,7 @@ jobs:
           rc=0
           pip install --quiet ruff && ruff check xgpu_infra tests || rc=$?
           python3 ci-gate.py result lint "$rc" "ruff check"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gate-lint
@@ -115,7 +115,7 @@ jobs:
       - name: coverage floor
         if: ${{ !cancelled() }}
         run: python3 ci-gate.py coverage coverage.xml --min "$COVERAGE_MIN"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gate-unit-tests
@@ -155,7 +155,7 @@ jobs:
           rc=0
           pip install -r requirements.txt pytest && python -m pytest -q tests/test_manifest_contract.py || rc=$?
           python3 ci-gate.py result manifest-contract "$rc" "manifest validated by Core develop"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gate-manifest-contract
@@ -196,7 +196,7 @@ jobs:
           } || rc=$?
           [ "$rc" = 0 ] || docker logs plugin-ci || true
           python3 ci-gate.py result tests "$rc" "docker build + GET /health"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gate-image
@@ -230,7 +230,7 @@ jobs:
           if [ "${#files[@]}" -gt 0 ]; then jq -s 'add' "${files[@]}" > gate-results.json; else echo '{}' > gate-results.json; fi
           python3 build-pr-comment.py > comment.json
           jq -r .body comment.json | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:
           name: pre-merge-gate-results
