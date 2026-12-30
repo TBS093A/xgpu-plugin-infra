@@ -12,7 +12,9 @@ on:
 
 permissions:
   actions: read
+  attestations: write
   contents: write
+  id-token: write
   pull-requests: write
   packages: write
 
@@ -85,6 +87,7 @@ jobs:
           python3 ci-gate.py result promote "$rc" "main -> ${SHA:0:8}"
 
       - name: Publish image (ghcr.io)
+        id: push
         if: steps.version.outputs.skip == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -103,8 +106,37 @@ jobs:
               && docker push "$image:sha-${SHA:0:7}" \
               && docker push "$image:latest"
           } || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$image:$VERSION" 2>/dev/null | awk -F@ '{print $2}' || true)
+            echo "image=$image" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
           docker logout ghcr.io > /dev/null 2>&1 || true
           python3 ci-gate.py result push "$rc" "$image:$VERSION"
+
+      - name: Install Cosign for keyless OIDC signing
+        if: steps.version.outputs.skip == 'false' && steps.push.outputs.digest != ''
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign container image with Cosign (OIDC keyless)
+        if: steps.version.outputs.skip == 'false' && steps.push.outputs.digest != ''
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cosign sign --yes "$IMAGE@$DIGEST"
+          docker logout ghcr.io > /dev/null 2>&1 || true
+
+      - name: Attest SLSA build provenance for container image
+        if: steps.version.outputs.skip == 'false' && steps.push.outputs.digest != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
 
       - name: Tag and GitHub Release
         if: steps.version.outputs.skip == 'false'
