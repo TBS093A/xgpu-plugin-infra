@@ -10,7 +10,7 @@ RUN set -eu; rev="$(cat /agent.commit)"; git init -q; \
 FROM --platform=linux/amd64 otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0 AS collector
 FROM --platform=linux/arm64 otel/opentelemetry-collector-contrib@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0 AS collector_arm
 FROM hashicorp/terraform@sha256:6bbb82d575aa7bd4f0a2c6e3a0838ab9590426c08a71d7a2783643f01004d356 AS terraform
-FROM python:3.12-slim-trixie
+FROM python:3.15-slim-trixie
 # git: Git sources and Kubespray releases; openssh-client: Ansible; util-linux: setpriv (Landlock)
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates util-linux openssh-client \
     && rm -rf /var/lib/apt/lists/* \
