@@ -22,77 +22,15 @@ env:
 
 jobs:
   ci-policy:
-    name: CI trust & SHA-pin policy
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false }
-      - name: audit workflow trust boundaries & SHA pinning
-        run: python3 ci-gate.py ci-policy .github/workflows
-      - name: shared CI scripts equal TBS093A/xgpu-ci at the pinned commit (.github/ci-shared.lock)
-        run: |
-          rc=0; detail=$(python3 ci-shared.py verify) || rc=$?
-          echo "$detail"
-          python3 ci-gate.py result shared-ci "$rc" "$detail"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: gate-ci-policy
-          path: gate-results.json
-          if-no-files-found: ignore
+    uses: TBS093A/xgpu-ci/.github/workflows/reusable-ci-policy.yml@60d1b0b2969682e4a6dcbfc6262967aad2a12921
 
   secrets:
-    name: secret scan
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false }
-      - name: gitleaks on tracked files
-        run: |
-          set -euo pipefail
-          mkdir .gitleaks-src
-          git archive HEAD | tar -x -C .gitleaks-src
-          rc=0
-          docker run --rm -v "$PWD:/src" "$GITLEAKS_IMAGE" \
-            dir /src/.gitleaks-src --redact --no-banner \
-            --report-format json --report-path /src/gitleaks-report.json || rc=$?
-          rm -rf .gitleaks-src
-          leaks=$(python3 -c "import json; print(len(json.load(open('gitleaks-report.json'))))" 2>/dev/null || echo "?")
-          python3 ci-gate.py result secrets "$rc" "$leaks leaks in tracked files"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: gate-secrets
-          path: |
-            gate-results.json
-            gitleaks-report.json
-          if-no-files-found: ignore
+    uses: TBS093A/xgpu-ci/.github/workflows/reusable-secrets.yml@60d1b0b2969682e4a6dcbfc6262967aad2a12921
 
   sca-fs:
-    name: SCA dependencies (Trivy fs)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false }
-      - name: trivy fs dependency scan
-        run: |
-          set -euo pipefail
-          docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" fs \
-            --format json --output /src/trivy-fs-report.json \
-            --severity HIGH,CRITICAL /src
-          python3 ci-gate.py trivy trivy-fs-report.json --name sca-fs \
-            --fail-on "$FAIL_SEVERITIES" --ignore-unfixed
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: gate-sca-fs
-          path: |
-            gate-results.json
-            trivy-fs-report.json
-          if-no-files-found: ignore
+    uses: TBS093A/xgpu-ci/.github/workflows/reusable-sca-trivy.yml@60d1b0b2969682e4a6dcbfc6262967aad2a12921
+    with:
+      fail_severities: CRITICAL
 
   iac:
     name: IaC scan (Trivy config)
